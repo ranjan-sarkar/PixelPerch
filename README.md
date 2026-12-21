@@ -31,6 +31,42 @@
 
 </div>
 
+> **This fork ([ranjan-sarkar/PixelPerch](https://github.com/ranjan-sarkar/PixelPerch))** builds on [Rover1218/PixelPerch](https://github.com/Rover1218/PixelPerch) with the following enhancements:
+> **[⬇ Download latest fork build (`pixelperch.exe`)](https://github.com/ranjan-sarkar/PixelPerch/releases/latest/download/pixelperch.exe)**
+
+## Extra changes & options in this fork
+
+### Topmost positioning, negative offset & thin line
+- **Always above other topmost bars:** Automatically re-raises the island above other `WS_EX_TOPMOST` bars (such as the PowerToys Command Palette dock) whenever they overlap it — including while closed or in thin-line mode — while still never raising over exclusive fullscreen games.
+- **Negative vertical offset (`[island] top_offset`):** Settings slider widened from `0..=24` to **`-60..=24`** DIPs so the floating island can sit directly inside/over a top dock. Hover/catch bounds match the raised island exactly (no phantom trigger strip below it).
+- **Separate thin-line offset (`[island] fullscreen_top_offset`):** New **Thin line offset** slider (`-60..=24` DIPs) under **Thin line thickness** for the maximized & fullscreen thin line (`SizeClass::Slim`), leaving the fullscreen clock pill on `top_offset`.
+- **Smooth native spring animation from the thin line:** The overlay window frame unions the regular island frame with the thin line at its own offset, so opening and closing from the thin line always plays the full compositor spring animation.
+- **Wider hover zone around the thin line:** Adds a comfortable `16 × 10 DIP` hover margin around `SizeClass::Slim` (clamped to the monitor top edge) so moving the pointer near the thin line opens it easily.
+
+### Closed music pill & hover controls
+- **Title-only scrolling marquee:** When **Song title on closed island** is enabled, shows **only the song title** on the left (no artist/subtitle), smoothly scrolling long titles at `24 DIP/s` with brief pauses at each end.
+- **Shrink-to-fit width with max limit:** Short song titles smoothly shrink the closed music pill to fit, while your chosen **Closed width** (`[island] collapsed_w`) acts as the maximum width limit.
+- **Clock/date & visualizer always visible:** Keeps the clock/date to the right of the title and positions the visualizer bars inside the actual fitted right edge.
+- **Smooth hover music controls (`[music] hover_controls`):** New **Controls on hover** toggle under **Settings → Music**. When hover-to-open is off (`open_on = "click"`), hovering the closed music island smoothly cross-fades the clock/date area into clickable **Previous**, **Play/Pause**, and **Next** buttons.
+- **Keep controls after pause (`[music] controls_hold_s`):** New slider (`0..=60` seconds, default **`10s`**) under **Settings → Music** so pausing doesn't immediately hide the closed music island or its hover controls.
+- **Always show playing media on closed notch:** If another media session is actively playing while the open Music panel is switched to a paused session, the closed notch still shows the playing session.
+
+### Navigation, source identification & taskbar icon
+- **Shift + scroll anywhere switches tabs:** Hold `Shift` while scrolling anywhere over the opened notch to switch between tabs (in addition to scrolling over the top tab row).
+- **Active media switcher (`< 1/N >`):** Displays left/right buttons at the top-right of the open Music panel whenever multiple active (playing or paused) media sessions exist. Hold **`Ctrl` + scroll** in the Music panel to cycle through them.
+- **Click album art or title to open/focus source:** Clicking the left portion of the open Music panel focuses the matching window (searching the song title first for browser tabs, then the app name), or launches the app by `app_id`, then closes the notch.
+- **Website & app badges:** Identifies **YouTube Music** and **YouTube** (including inside Chrome, Edge, Brave, Firefox, and Zen) using bundled SVG logos, plus colored dot badges for **Spotify**, **Apple Music**, **SoundCloud**, **Media Player**, and major browsers.
+- **Crisp taskbar & tray icon:** Explicitly sets `hIcon`/`hIconSm` on the overlay window class and loads the tray icon at exact `SM_CXSMICON`/`SM_CYSMICON` size.
+
+### New config keys
+| Table | Key | Default | Description |
+|---|---|---|---|
+| `[island]` | `fullscreen_top_offset` | unset (uses `top_offset`) | Vertical offset (DIPs, `-60..=24`) for the maximized & fullscreen thin line |
+| `[music]` | `hover_controls` | `false` | Show Prev / Play-Pause / Next on hover when hover-to-open is off |
+| `[music]` | `controls_hold_s` | `10` | Seconds to keep the closed music island and hover controls after pausing |
+
+---
+
 PixelPerch sits at the top of your screen as a small pill with the time. Point
 at it and it opens: music, search, clipboard history, notes, reminders, quick
 settings and more. If you like, it also replaces the taskbar with a glass dock.
