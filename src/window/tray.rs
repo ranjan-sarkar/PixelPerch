@@ -4,7 +4,7 @@ use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
 use windows::Win32::UI::Shell::{NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW};
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, LoadIconW, MF_SEPARATOR, MF_STRING, SetForegroundWindow,
+    AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, GetSystemMetrics, HICON, IMAGE_ICON, LR_DEFAULTCOLOR, LoadIconW, LoadImageW, MF_SEPARATOR, MF_STRING, SM_CXSMICON, SM_CYSMICON, SetForegroundWindow,
     TPM_BOTTOMALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
 };
 use windows::core::{HSTRING, PCSTR, PCWSTR, w};
@@ -87,9 +87,12 @@ impl Tray {
             let mut nid = self.data();
             nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
             nid.uCallbackMessage = WM_APP_TRAY;
-            // Icon resource 1 from res/app.rc.
+            // Icon resource 1 from res/app.rc at the exact small icon size.
             if let Ok(inst) = GetModuleHandleW(None) {
-                nid.hIcon = LoadIconW(Some(inst.into()), PCWSTR(1 as _)).unwrap_or_default();
+                nid.hIcon = LoadImageW(Some(inst.into()), PCWSTR(1 as _), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR)
+                    .map(|h| HICON(h.0))
+                    .or_else(|_| LoadIconW(Some(inst.into()), PCWSTR(1 as _)))
+                    .unwrap_or_default();
             }
             let tip: Vec<u16> = "PixelPerch".encode_utf16().collect();
             nid.szTip[..tip.len()].copy_from_slice(&tip);

@@ -176,6 +176,7 @@ pub fn pages() -> Vec<Page> {
                 ),
                 row(k!("Keep room for the island"), k!("Maximised and snapped windows stop below it"), toggle("island", "reserve", |c| c.island.reserve)),
                 row(k!("Thin line thickness"), k!("How thick the line is over maximised windows"), slider("island", "slim_h", SLIM_H_MIN, SLIM_H_MAX, 1.0, "", |c| c.island.slim_h.clamp(SLIM_H_MIN, SLIM_H_MAX))),
+                row(k!("Thin line offset"), k!("Gap from top for the thin line (maximized & fullscreen)"), slider("island", "fullscreen_top_offset", -60.0, 24.0, 1.0, "", |c| c.island.effective_fullscreen_top_offset())),
                 row(
                     k!("When nothing is playing"),
                     k!("What the closed island shows"),
@@ -239,7 +240,7 @@ pub fn pages() -> Vec<Page> {
                 row(k!("Open height"), "", slider("island", "expanded_h", 200.0, 400.0, 10.0, "", |c| c.island.expanded_h)),
                 row(k!("Closed corners"), "", slider("island", "radius_collapsed", 4.0, 22.0, 1.0, "", |c| c.island.radius_collapsed)).apart(),
                 row(k!("Open corners"), "", slider("island", "radius_expanded", 12.0, 40.0, 1.0, "", |c| c.island.radius_expanded)),
-                row(k!("Gap from top"), k!("Floating shape only"), slider("island", "top_offset", 0.0, 24.0, 1.0, "", |c| c.island.top_offset)),
+                row(k!("Gap from top"), k!("Floating shape only"), slider("island", "top_offset", -60.0, 24.0, 1.0, "", |c| c.island.top_offset)),
             ],
         },
         Page {
@@ -567,6 +568,8 @@ pub fn pages() -> Vec<Page> {
                 ),
                 row(k!("Island in the music's colour"), k!("While something plays"), toggle("music", "tint", |c| c.music.tint)),
                 row(k!("Clock while music plays"), k!("On the closed island, between the cover and the bars"), toggle("music", "clock", |c| c.music.clock)),
+                row(k!("Controls on hover"), k!("When hover-to-open is off, hovering the closed music island shows play/pause, previous and next"), toggle("music", "hover_controls", |c| c.music.hover_controls)),
+                row(k!("Keep controls after pause"), k!("Seconds to keep hover controls after pausing"), slider("music", "controls_hold_s", 0.0, 60.0, 1.0, "s", |c| c.music.controls_hold_s as f32)),
                 row(k!("Only icons on the buttons"), k!("Under the record: the apps' icons, without their names"), toggle("music", "icons_only", |c| c.music.icons_only)),
                 row(k!("Player to follow"), k!("When several apps have music, the island shows this one"), Control::Player),
             ],

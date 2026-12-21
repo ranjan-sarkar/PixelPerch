@@ -71,6 +71,8 @@ struct Tracked {
 struct State {
     manager: Option<Manager>,
     sessions: Vec<Tracked>,
+    /// Session picked manually with the left/right media switcher.
+    manual_session: Option<Session>,
     /// The track the picture is for.
     art_key: Option<(String, String)>,
     art: Option<Arc<Vec<u8>>>,
@@ -141,6 +143,23 @@ impl MusicService {
 
     /// Sends a button press to the shown session. Never blocks the caller.
     pub fn act(&self, a: MusicAction) {
+        match a {
+            MusicAction::PrevSession | MusicAction::NextSession => {
+                let delta: isize = if a == MusicAction::NextSession { 1 } else { -1 };
+                let weak = Arc::downgrade(&self.shared);
+                let spawned = std::thread::Builder::new().name("music-switch".into()).spawn(move || {
+                    unsafe {
+                        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                    }
+                    cycle_session(&weak, delta);
+                });
+                if let Err(e) = spawned {
+                    log::debug(&format!("music switch thread failed: {e}"));
+                }
+                return;
+            }
+            _ => {}
+        }
         let Ok(shown) = self.shared.shown.lock() else { return };
         let Some(s) = &shown.session else { return };
         let r = match a {
@@ -151,6 +170,7 @@ impl MusicService {
                 let ms = (f.clamp(0.0, 1.0) as f64 * shown.duration_ms as f64) as i64;
                 s.TryChangePlaybackPositionAsync(shown.start_ticks + ms * TICKS_PER_MS).map(drop)
             }
+            MusicAction::PrevSession | MusicAction::NextSession | MusicAction::OpenSource => return,
         };
         if let Err(e) = r {
             log::debug(&format!("media action failed: {e}"));
@@ -224,6 +244,25 @@ fn unsubscribe(t: &Tracked) {
     let _ = t.session.RemoveTimelinePropertiesChanged(c);
 }
 
+fn cycle_session(weak: &Weak<Shared>, delta: isize) {
+    let Some(shared) = weak.upgrade() else { return };
+    if let Ok(mut st) = shared.state.lock() {
+        let n = st.sessions.len();
+        if n <= 1 {
+            return;
+        }
+        let cur = shared
+            .shown
+            .lock()
+            .ok()
+            .and_then(|sh| sh.session.as_ref().and_then(|s| st.sessions.iter().position(|t| t.session == *s)))
+            .unwrap_or(0);
+        let next = (cur as isize + delta).rem_euclid(n as isize) as usize;
+        st.manual_session = Some(st.sessions[next].session.clone());
+    }
+    refresh(weak);
+}
+
 fn is_playing(s: &Session) -> bool {
     s.GetPlaybackInfo().and_then(|p| p.PlaybackStatus()).map(|st| st == Status::Playing).unwrap_or(false)
 }
@@ -278,9 +317,14 @@ fn refresh(weak: &Weak<Shared>) {
         .iter()
         .map(|t| SessionState { id: t.id.clone(), playing: t.playing, last_active_ms: t.last_active_ms })
         .collect();
-    // Prefer exactly Windows' current session object when ids repeat (browser tabs).
+    // Prefer a manually switched session while it still exists, then the configured
+    // player, then Windows' current session.
+    let manual = st.manual_session.as_ref().and_then(|ms| st.sessions.iter().position(|t| t.session == *ms));
+    if manual.is_none() {
+        st.manual_session = None;
+    }
     let player = PLAYER.lock().map(|p| p.clone()).unwrap_or_default();
-    let pick = prefer(&states, &player).or_else(|| {
+    let pick = manual.or_else(|| prefer(&states, &player)).or_else(|| {
         pick_session(&states, current_id.as_deref()).map(|i| if !states[i].playing && current.is_some() { current.unwrap_or(i) } else { i })
     });
 
@@ -295,7 +339,12 @@ fn refresh(weak: &Weak<Shared>) {
             _ => Shown::default(),
         };
     }
-    let snap = built.map(|(s, _)| s);
+    let mut snap = built.map(|(s, _)| s);
+    if let Some(s) = snap.as_mut() {
+        if !s.playing {
+            s.other_playing = st.sessions.iter().find(|t| t.playing).and_then(playing_snapshot).map(Box::new);
+        }
+    }
     let retry = snap.is_some() && wants_art_retry(&mut st);
     let changed = st.last_sent.as_ref() != Some(&snap);
     if changed {
@@ -417,6 +466,7 @@ fn snapshot(st: &mut State, i: usize) -> Option<(MediaSnapshot, i64)> {
             st.art_tries += 1;
         }
     }
+    let session_count = st.sessions.len();
     Some((
         MediaSnapshot {
             app_id,
@@ -429,9 +479,36 @@ fn snapshot(st: &mut State, i: usize) -> Option<(MediaSnapshot, i64)> {
             updated_at_ms,
             rate,
             art: st.art.clone(),
+            session_index: i,
+            session_count,
+            other_playing: None,
         },
         start_ticks,
     ))
+}
+
+fn playing_snapshot(t: &Tracked) -> Option<MediaSnapshot> {
+    let props = t.session.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
+    let title = props.Title().map(|h| h.to_string_lossy()).unwrap_or_default();
+    let artist = props.Artist().map(|h| h.to_string_lossy()).unwrap_or_default();
+    let album = props.AlbumTitle().map(|h| h.to_string_lossy()).unwrap_or_default();
+    let (artist, album) = artist_and_album(&t.id, &artist, &album);
+    let art = read_thumbnail(&props).map(Arc::new);
+    Some(MediaSnapshot {
+        app_id: t.id.clone(),
+        title,
+        artist,
+        album,
+        playing: true,
+        position_ms: 0,
+        duration_ms: 0,
+        updated_at_ms: now_ms(),
+        rate: 1.0,
+        art,
+        session_index: 0,
+        session_count: 0,
+        other_playing: None,
+    })
 }
 
 fn read_thumbnail(props: &windows::Media::Control::GlobalSystemMediaTransportControlsSessionMediaProperties) -> Option<Vec<u8>> {

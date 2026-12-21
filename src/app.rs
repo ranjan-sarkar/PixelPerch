@@ -94,6 +94,15 @@ const TIMER_ACCENT: usize = 15;
 const ACCENT_WAIT_MS: u32 = 300;
 /// One-shot timer for the next synced lyric line on the closed island.
 const TIMER_LYRIC: usize = 16;
+/// Smooth cross-fade for closed music hover controls (~100 ms at 60 fps).
+const TIMER_LIVE_FADE: usize = 17;
+const LIVE_FADE_MS: u32 = 16;
+const LIVE_FADE_STEP: f32 = 0.16;
+/// Slow steady scroll for long song titles on the closed music island.
+const TIMER_MARQUEE: usize = 18;
+const MARQUEE_MS: u32 = 33;
+const MARQUEE_HOLD_MS: u64 = 1200;
+const MARQUEE_SPEED: f32 = 24.0;
 /// The pointer moving over a scrolling tab wakes its bar this often at most (ms).
 const BAR_WAKE_MS: u64 = 500;
 const AREA_AGAIN_MS: u32 = 400;
@@ -102,6 +111,9 @@ const AREA_AGAIN_MS: u32 = 400;
 const BAR_CLEAR_DIP: f32 = 6.0;
 /// How far below such a bar the closed island catches the pointer (DIP).
 const BAR_CATCH_DIP: f32 = 30.0;
+/// Extra hover margin around the thin line (`SizeClass::Slim`) so it's easy to hit (DIP).
+const SLIM_PAD_X_DIP: f32 = 16.0;
+const SLIM_PAD_Y_DIP: f32 = 10.0;
 const DAILY_MS: u32 = 30 * 60_000;
 /// The idle island while a timer runs.
 const COUNTDOWN_MS: u32 = 1000;
@@ -148,6 +160,22 @@ pub struct App {
     monitor_count: usize,
     size: SizeClass,
     presence: Presence,
+    /// Whether a fullscreen app currently covers the island's monitor.
+    fullscreen: bool,
+    /// Hovering the closed music island shows prev/play-pause/next controls.
+    live_hover: bool,
+    /// Cross-fade progress (0 = clock/title, 1 = hover controls).
+    controls_alpha: f32,
+    /// Last playing snapshot, kept briefly after pause for hover controls.
+    last_live: Option<crate::panels::Live>,
+    /// Tick (ms) when music paused/stopped; used with `controls_hold_s`.
+    live_paused_at: Option<u64>,
+    /// Title scrolling state for long song titles on the closed music island.
+    marquee_key: String,
+    marquee_since: u64,
+    marquee_on: bool,
+    /// Measured width (DIPs) of the current closed music title, to shrink-fit short titles.
+    live_title_w: Option<f32>,
     dwell: HoverDwell,
     /// Where the window currently is (physical px).
     window_rect: RectI,
@@ -251,10 +279,51 @@ fn shape_of(island: &crate::config::IslandCfg, size: SizeClass, scale: f32) -> (
 }
 
 /// Whether the island brings its window in front of other topmost windows
-/// at `size`: open or with a popup, a top bar shown since (a dock sliding
-/// out, Windows' taskbar) would cover it, but never over a game (#37).
-fn comes_to_front(size: SizeClass, game_holds_screen: bool) -> bool {
-    !game_holds_screen && (size == SizeClass::Expanded || size.is_popup())
+/// at `size`: a top bar shown since (a dock sliding out, PowerToys Command
+/// Palette dock, Windows' taskbar) would cover it, but never over a game (#37).
+fn comes_to_front(_size: SizeClass, game_holds_screen: bool) -> bool {
+    !game_holds_screen
+}
+
+/// True when another process's visible topmost window sits above `hwnd` and
+/// overlaps `rect` (e.g. PowerToys Command Palette dock re-raising itself).
+fn topmost_covers(hwnd: HWND, rect: RectI) -> bool {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::System::Threading::GetCurrentProcessId;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GW_HWNDPREV, GWL_EXSTYLE, GetWindow, GetWindowLongW, GetWindowRect,
+        GetWindowThreadProcessId, IsWindowVisible, WS_EX_TOPMOST,
+    };
+    unsafe {
+        let me = GetCurrentProcessId();
+        let mut cur = GetWindow(hwnd, GW_HWNDPREV).ok();
+        while let Some(w) = cur {
+            if w.0.is_null() {
+                break;
+            }
+            let ex = GetWindowLongW(w, GWL_EXSTYLE) as u32;
+            if ex & WS_EX_TOPMOST.0 == 0 {
+                break;
+            }
+            if IsWindowVisible(w).as_bool() {
+                let mut pid = 0u32;
+                GetWindowThreadProcessId(w, Some(&mut pid));
+                if pid != me {
+                    let mut r = RECT::default();
+                    if GetWindowRect(w, &mut r).is_ok()
+                        && r.left < rect.right
+                        && r.right > rect.left
+                        && r.top < rect.bottom
+                        && r.bottom > rect.top
+                    {
+                        return true;
+                    }
+                }
+            }
+            cur = GetWindow(w, GW_HWNDPREV).ok();
+        }
+    }
+    false
 }
 
 /// What fills the closed island between the cover and the bars while
@@ -298,18 +367,116 @@ fn closed_lyric_delay(size: SizeClass, paused: bool, presence: Presence, live: O
     live.filter(|l| l.playing)?.next_lyric_ms
 }
 
-/// The song's title over its artist (or current synced lyric), each cut short with "…".
-fn draw_live_title(p: &mut Painter, area: RectF, l: &crate::panels::Live, theme: &crate::config::Theme) {
+fn scale_rgba(c: crate::config::Rgba, a: f32) -> crate::config::Rgba {
+    crate::config::Rgba(c.0, c.1, c.2, ((c.3 as f32) * a.clamp(0.0, 1.0)).round() as u8)
+}
+
+fn scale_theme(t: &crate::config::Theme, a: f32) -> crate::config::Theme {
+    crate::config::Theme {
+        text: scale_rgba(t.text, a),
+        subtext: scale_rgba(t.subtext, a),
+        accent: scale_rgba(t.accent, a),
+        ..t.clone()
+    }
+}
+
+/// Draws previous, play/pause and next buttons centred inside `area` on the closed music island.
+fn draw_live_controls(p: &mut Painter, area: RectF, l: &crate::panels::Live, theme: &crate::config::Theme, alpha: f32, hits: &mut Vec<HitRegion>) {
+    use crate::music::MusicAction;
+    let mid_x = area.x + area.w / 2.0;
+    let mid_y = area.y + area.h / 2.0;
+    let step = (area.w / 3.0).clamp(18.0, 28.0);
+    let btn_w = (step - 2.0).max(16.0);
+    let btn_h = area.h.clamp(18.0, 26.0);
+    let play_glyph = if l.playing { '\u{E769}' } else { '\u{E768}' };
+    let color = scale_rgba(theme.text, alpha);
+    let buttons = [
+        (-step, '\u{E892}', 11.0, MusicAction::Prev),
+        (0.0, play_glyph, 13.0, MusicAction::PlayPause),
+        (step, '\u{E893}', 11.0, MusicAction::Next),
+    ];
+    for (dx, glyph, size, action) in buttons {
+        let r = RectF { x: mid_x + dx - btn_w / 2.0, y: mid_y - btn_h / 2.0, w: btn_w, h: btn_h };
+        p.icon(glyph, r, size, color);
+        hits.push(HitRegion { rect: r, action: Action::Music(action), drag: false });
+    }
+}
+
+/// Padding around the thin line (`SizeClass::Slim`) so moving the pointer near it opens the island.
+fn slim_catch_zone(line: RectI, monitor_top: i32, pad_x: i32, pad_y: i32) -> RectI {
+    RectI {
+        left: line.left - pad_x,
+        top: (line.top - pad_y).max(monitor_top),
+        right: line.right + pad_x,
+        bottom: line.bottom + pad_y,
+    }
+}
+
+/// Splits the closed music island's middle area into `(title_rect, right_rect)`
+/// so the title stays on the left and the clock / hover controls always stay on the right.
+fn music_areas(area: RectF) -> (RectF, RectF) {
+    const GAP: f32 = 6.0;
+    let right_w = 86.0f32.min((area.w * 0.45).max(72.0));
+    let title_w = (area.w - right_w - GAP).max(0.0);
+    let title = RectF { x: area.x, y: area.y, w: title_w, h: area.h };
+    let right = RectF { x: area.x + title_w + GAP, y: area.y, w: right_w, h: area.h };
+    (title, right)
+}
+
+/// Horizontal scroll offset (DIPs >= 0) for a title `overflow` DIPs wider than
+/// its clip rect at elapsed time `elapsed_ms`.
+fn marquee_offset(overflow: f32, elapsed_ms: u64) -> f32 {
+    if overflow <= 1.0 {
+        return 0.0;
+    }
+    let travel_ms = ((overflow / MARQUEE_SPEED) * 1000.0).ceil() as u64;
+    let cycle = MARQUEE_HOLD_MS + travel_ms + MARQUEE_HOLD_MS;
+    let t = elapsed_ms % cycle;
+    if t < MARQUEE_HOLD_MS {
+        0.0
+    } else if t < MARQUEE_HOLD_MS + travel_ms {
+        ((t - MARQUEE_HOLD_MS) as f32 / travel_ms as f32) * overflow
+    } else {
+        overflow
+    }
+}
+
+/// Single-line song title only (no artist/subtitle), scrolling steadily when wider than `area`.
+/// Returns `(needs_marquee, measured_title_w_dip)`.
+fn draw_live_title(p: &mut Painter, area: RectF, l: &crate::panels::Live, theme: &crate::config::Theme, elapsed_ms: u64) -> (bool, f32) {
     let mid = area.y + area.h / 2.0;
     let title = TextStyle { size: 12.0, weight: 600, color: theme.text, ..TextStyle::default() };
-    let sub = live_subtitle(l);
-    if sub.is_empty() {
-        p.text(&l.title, RectF { y: mid - 8.0, h: 16.0, ..area }, &title);
-        return;
-    }
-    p.text(&l.title, RectF { y: mid - 15.0, h: 15.0, ..area }, &title);
-    let artist = TextStyle { size: 11.0, color: theme.subtext, ..TextStyle::default() };
-    p.text(sub, RectF { y: mid, h: 14.0, ..area }, &artist);
+    let tw = p.text_width(&l.title, &title).ceil();
+    let overflow = (tw - area.w).max(0.0);
+    let off = marquee_offset(overflow, elapsed_ms);
+    p.push_clip(area);
+    let draw_w = tw.max(area.w) + 8.0;
+    p.text(&l.title, RectF { x: area.x - off, y: mid - 8.0, w: draw_w, h: 16.0 }, &title);
+    p.pop_clip();
+    (overflow > 1.0, tw)
+}
+
+/// Computes a tight target rect for `SizeClass::Music` when `title_w` is known,
+/// so short song titles shrink the closed notch smoothly, and `collapsed_w`
+/// acts as the maximum width limit.
+fn music_fit_rect(area: RectI, scale: f32, island: &crate::config::IslandCfg, title_w: Option<f32>) -> RectI {
+    let mut r = island_rect(area, scale, island, SizeClass::Music);
+    const GAP: f32 = 9.0;
+    const MID_GAP: f32 = 6.0;
+    const RIGHT_W: f32 = 86.0;
+    let shoulders = 2.0 * crate::layout::shoulder_dip(island, SizeClass::Music);
+    let fixed_dip = LIVE_PAD + LIVE_ART + GAP + MID_GAP + RIGHT_W + GAP + LIVE_BARS_W + 4.0 + LIVE_PAD + shoulders;
+    let max_dip = island.collapsed_w;
+    let need_dip = match title_w {
+        Some(tw) => fixed_dip + tw,
+        None => max_dip,
+    };
+    let min_dip = (fixed_dip + 28.0).min(max_dip);
+    let w = (need_dip.clamp(min_dip, max_dip) * scale).round() as i32;
+    let left = area.left + (area.width() - w) / 2;
+    r.left = left;
+    r.right = left + w;
+    r
 }
 
 /// The unread count on the closed island (#73): small, in the accent colour.
@@ -499,6 +666,15 @@ impl App {
             monitor_count: monitors::enumerate().len(),
             size: SizeClass::Collapsed,
             presence: Presence::Normal,
+            fullscreen: false,
+            live_hover: false,
+            controls_alpha: 0.0,
+            last_live: None,
+            live_paused_at: None,
+            marquee_key: String::new(),
+            marquee_since: 0,
+            marquee_on: false,
+            live_title_w: None,
             dwell: HoverDwell::default(),
             window_rect: RectI::default(),
             target_rect: RectI::default(),
@@ -556,7 +732,9 @@ impl App {
         app.resize_content()?;
         taskbar::sync(&app.cfg.current, &app.dev, &app.tx);
         app.update_foreground_watch();
-        app.presence = app.compute_presence();
+        let (presence, fullscreen) = app.compute_presence();
+        app.presence = presence;
+        app.fullscreen = fullscreen;
         app.place(app.rest_size(), false)?;
         app.redraw();
         app.apply_visibility();
@@ -893,9 +1071,47 @@ impl App {
         self.tx.hwnd()
     }
 
-    /// Whether something (music) is going on.
+    /// Whether something (music) is going on, including the pause hold window
+    /// when closed hover controls are enabled.
     fn is_live(&self) -> bool {
-        self.panels.iter().any(|p| p.live().is_some())
+        if self.panels.iter().any(|p| p.live().is_some()) {
+            return true;
+        }
+        self.held_live(Self::now_ms()).is_some()
+    }
+
+    fn held_live(&self, now: u64) -> Option<crate::panels::Live> {
+        if !self.cfg.current.music.hover_controls || opens_on_hover(self.cfg.current.island.open_on) {
+            return None;
+        }
+        let hold_ms = self.cfg.current.music.controls_hold_s as u64 * 1000;
+        if hold_ms == 0 {
+            return None;
+        }
+        let at = self.live_paused_at?;
+        if now.saturating_sub(at) >= hold_ms {
+            return None;
+        }
+        let mut l = self.last_live.clone()?;
+        l.playing = false;
+        Some(l)
+    }
+
+    fn effective_live(&mut self, now: u64) -> Option<crate::panels::Live> {
+        if let Some(l) = self.panels.iter().find_map(|p| p.live()) {
+            self.last_live = Some(l.clone());
+            self.live_paused_at = None;
+            return Some(l);
+        }
+        if self.last_live.is_some() && self.live_paused_at.is_none() {
+            self.live_paused_at = Some(now);
+        }
+        let held = self.held_live(now);
+        if held.is_none() && self.live_paused_at.is_some() {
+            self.last_live = None;
+            self.live_paused_at = None;
+        }
+        held
     }
 
     /// The size the island takes while closed.
@@ -933,20 +1149,50 @@ impl App {
         self.visual.resize_content(&self.dev, (w * s).ceil(), (h * s).ceil())
     }
 
+    fn placed_island_cfg(&self, size: SizeClass, presence: Presence) -> std::borrow::Cow<'_, crate::config::IslandCfg> {
+        let island = &self.cfg.current.island;
+        // Thin line offset applies strictly to the slim line (maximized & fullscreen), never the clock pill.
+        if size == SizeClass::Slim || (presence == Presence::Slim && size != SizeClass::Expanded) {
+            if let Some(off) = island.fullscreen_top_offset {
+                let mut c = island.clone();
+                c.top_offset = off;
+                return std::borrow::Cow::Owned(c);
+            }
+        }
+        std::borrow::Cow::Borrowed(island)
+    }
+
+    fn island_frame(&self, area: RectI, scale: f32) -> RectI {
+        let island = &self.cfg.current.island;
+        let mut frame = frame_rect(area, scale, island);
+        // Include the thin line at its own offset so opening/closing between the
+        // thin line and the open island never moves the window (keeping the spring animation smooth).
+        if let Some(off) = island.fullscreen_top_offset {
+            let mut slim_cfg = island.clone();
+            slim_cfg.top_offset = off;
+            frame = frame.union(&island_rect(area, scale, &slim_cfg, SizeClass::Slim));
+        }
+        frame
+    }
+
     /// Moves/resizes the island to `size` on the current monitor.
     ///
-    /// The window stays where it is (`frame_rect`, room for every size) and
+    /// The window stays where it is (`island_frame`, room for every size) and
     /// the island springs to its new size and place inside it. The window
     /// moves only for another monitor or island settings.
     pub fn place(&mut self, size: SizeClass, animate: bool) -> Result<()> {
-        let island = &self.cfg.current.island;
+        let island = self.placed_island_cfg(size, self.presence);
         let scale = self.monitor.scale;
         let area = self.island_area();
-        let target = island_rect(area, scale, island, size);
-        let (radius, hang, shoulder) = shape_of(island, size, scale);
+        let target = if size == SizeClass::Music {
+            music_fit_rect(area, scale, &island, self.live_title_w)
+        } else {
+            island_rect(area, scale, &island, size)
+        };
+        let (radius, hang, shoulder) = shape_of(&island, size, scale);
         let seen = !unseen(size, self.is_live(), island.idle);
         let tsize = Vector2 { x: target.width() as f32, y: target.height() as f32 };
-        let frame = frame_rect(area, scale, island);
+        let frame = self.island_frame(area, scale);
         let moved = self.window_rect != frame;
         if moved {
             self.move_window(frame)?;
@@ -991,7 +1237,7 @@ impl App {
 
     /// A bar came, went or moved: the island goes below it, or back up.
     fn follow_work_area(&mut self) {
-        let frame = frame_rect(self.island_area(), self.monitor.scale, &self.cfg.current.island);
+        let frame = self.island_frame(self.island_area(), self.monitor.scale);
         if frame != self.window_rect
             && let Err(e) = self.place(self.size, false)
         {
@@ -1057,6 +1303,11 @@ impl App {
     fn redraw(&mut self) {
         let theme = self.cfg.current.active_theme().clone();
         let (cw, ch) = island_size_dip(&self.cfg.current.island, self.size);
+        let cw = if self.size == SizeClass::Music {
+            (self.target_rect.width() as f32 / self.monitor.scale).min(self.cfg.current.island.collapsed_w)
+        } else {
+            cw
+        };
         // Draw inside the body: a hanging notch's shoulders take the outer columns.
         let sh = crate::layout::shoulder_dip(&self.cfg.current.island, self.size);
         let full = RectF { x: sh, y: 0.0, w: cw - 2.0 * sh, h: ch };
@@ -1064,12 +1315,29 @@ impl App {
         let active = self.active;
         let marker = self.tab_slide.frame(Self::now_ms());
         let order: Vec<PanelId> = self.panels.iter().map(|p| p.id()).collect();
-        let popup_kind = self.popups.current(Self::now_ms()).cloned();
-        let live = self.panels.iter().find_map(|p| p.live());
+        let now = Self::now_ms();
+        let popup_kind = self.popups.current(now).cloned();
+        let live = self.effective_live(now);
         let glow = slim_glow(live.as_ref().map(|l| l.color), self.cfg.current.music.tint);
         // Without a picture there is no colour of its own to take.
         self.follow_music_colour(live.as_ref().filter(|l| l.art.is_some()).map(|l| l.color));
         let clock_on = self.cfg.current.music.clock;
+        let controls_alpha = if self.cfg.current.music.hover_controls && !opens_on_hover(self.cfg.current.island.open_on) {
+            self.controls_alpha
+        } else {
+            0.0
+        };
+        if let Some(l) = &live {
+            if self.marquee_key != l.title {
+                self.marquee_key = l.title.clone();
+                self.marquee_since = now;
+            }
+        } else if !self.marquee_key.is_empty() {
+            self.marquee_key.clear();
+        }
+        let marquee_elapsed = now.saturating_sub(self.marquee_since);
+        let mut need_marquee = false;
+        let mut measured_title_w: Option<f32> = None;
         let clock_scale = self.cfg.current.island.clock_scale();
         let panels = &mut self.panels;
         let mut hits = Vec::new();
@@ -1107,13 +1375,38 @@ impl App {
                             Some(bmp) => p.image(bmp, r, 7.0),
                             None => p.icon('\u{E8D6}', r, 13.0, l.color),
                         }
+                        let mid = live_title_area(full);
+                        let mid_alpha = (1.0 - controls_alpha).clamp(0.0, 1.0);
                         match live_middle(size, clock_on) {
-                            LiveMiddle::Title => draw_live_title(p, live_title_area(full), l, &theme),
-                            LiveMiddle::Clock => {
-                                let dot = panels.iter().find_map(|p| p.strip_indicator());
-                                draw_idle(p, live_title_area(full), &theme, dot, panels.iter().find_map(|p| p.countdown()), 1.0);
+                            LiveMiddle::Title => {
+                                let (title_r, right_r) = music_areas(mid);
+                                let (over, tw) = draw_live_title(p, title_r, l, &theme, marquee_elapsed);
+                                need_marquee = over;
+                                measured_title_w = Some(tw);
+                                if mid_alpha > 0.01 {
+                                    let faded = scale_theme(&theme, mid_alpha);
+                                    let dot = panels.iter().find_map(|p| p.strip_indicator());
+                                    draw_idle(p, right_r, &faded, dot, panels.iter().find_map(|p| p.countdown()), 1.0);
+                                }
+                                if controls_alpha > 0.01 {
+                                    draw_live_controls(p, right_r, l, &theme, controls_alpha, &mut hits);
+                                }
                             }
-                            LiveMiddle::Empty => {}
+                            LiveMiddle::Clock => {
+                                if mid_alpha > 0.01 {
+                                    let faded = scale_theme(&theme, mid_alpha);
+                                    let dot = panels.iter().find_map(|p| p.strip_indicator());
+                                    draw_idle(p, mid, &faded, dot, panels.iter().find_map(|p| p.countdown()), 1.0);
+                                }
+                                if controls_alpha > 0.01 {
+                                    draw_live_controls(p, mid, l, &theme, controls_alpha, &mut hits);
+                                }
+                            }
+                            LiveMiddle::Empty => {
+                                if controls_alpha > 0.01 {
+                                    draw_live_controls(p, mid, l, &theme, controls_alpha, &mut hits);
+                                }
+                            }
                         }
                     }
                 }
@@ -1132,6 +1425,30 @@ impl App {
         });
         if let Err(e) = res {
             log::debug(&format!("redraw failed: {e}"));
+        }
+        if self.size == SizeClass::Music {
+            let changed = match (self.live_title_w, measured_title_w) {
+                (Some(a), Some(b)) => (a - b).abs() > 1.5,
+                (a, b) => a != b,
+            };
+            if changed {
+                self.live_title_w = measured_title_w;
+                if let Err(e) = self.place(SizeClass::Music, true) {
+                    log::debug(&format!("music fit place failed: {e}"));
+                }
+                self.update_bars();
+            }
+        }
+        let want_marquee = need_marquee && self.size == SizeClass::Music && !self.paused && self.presence != Presence::Hidden;
+        if want_marquee != self.marquee_on {
+            self.marquee_on = want_marquee;
+            unsafe {
+                if want_marquee {
+                    SetTimer(Some(self.hwnd()), TIMER_MARQUEE, MARQUEE_MS, None);
+                } else {
+                    let _ = KillTimer(Some(self.hwnd()), TIMER_MARQUEE);
+                }
+            }
         }
         let seen = crate::ui::scroll::take();
         self.hits = hits;
@@ -1244,6 +1561,11 @@ impl App {
             self.hover.set_pointer(None);
         }
         let (cw, ch) = island_size_dip(&self.cfg.current.island, self.size);
+        let cw = if self.size == SizeClass::Music {
+            (self.target_rect.width() as f32 / self.monitor.scale).min(self.cfg.current.island.collapsed_w)
+        } else {
+            cw
+        };
         self.hover.set_area(RectF { x: 0.0, y: 0.0, w: cw, h: ch });
         if !self.hover.sync(&self.hits) {
             return;
@@ -1302,9 +1624,14 @@ impl App {
         let show = matches!(self.size, SizeClass::Collapsed | SizeClass::Music) && allows_island_action(self.paused, self.presence);
         let place = match (show, live) {
             (true, Some(l)) => {
-                let (w, h) = island_size_dip(&self.cfg.current.island, self.size);
-                let sh = crate::layout::shoulder_dip(&self.cfg.current.island, self.size);
+                let (default_w, h) = island_size_dip(&self.cfg.current.island, self.size);
                 let s = self.monitor.scale;
+                let w = if self.size == SizeClass::Music && self.target_rect.width() > 0 {
+                    (self.target_rect.width() as f32 / s).min(self.cfg.current.island.collapsed_w)
+                } else {
+                    default_w
+                };
+                let sh = crate::layout::shoulder_dip(&self.cfg.current.island, self.size);
                 Some(((w - sh - LIVE_PAD - 4.0 - LIVE_BARS_W) * s, (h - LIVE_BARS_H) / 2.0 * s, LIVE_BARS_H * s, s, l.color))
             }
             _ => None,
@@ -1529,6 +1856,15 @@ impl App {
             self.redraw();
         }
         self.glide_request();
+    }
+
+    fn music_panel_action(&mut self, a: &Action) {
+        if let Some(idx) = self.panels.iter().position(|p| p.id() == PanelId::Music) {
+            let mut ctx = Ctx { cfg: &self.cfg.current, tx: &self.tx, hwnd: self.tx.hwnd(), dev: &self.dev };
+            if self.panels[idx].on_action(a, &mut ctx) {
+                self.redraw();
+            }
+        }
     }
 
     /// A click that scrolls (the month buttons) glides there.
@@ -1776,7 +2112,9 @@ impl App {
             let mut ctx = Ctx { cfg: &self.cfg.current, tx: &self.tx, hwnd, dev: &self.dev };
             p.on_event(&AppEvent::ConfigChanged, &mut ctx);
         }
-        self.presence = self.compute_presence();
+        let (presence, fullscreen) = self.compute_presence();
+        self.presence = presence;
+        self.fullscreen = fullscreen;
         if self.size != SizeClass::Expanded && !self.size.is_popup() {
             self.size = self.rest_size();
         }
@@ -1855,16 +2193,26 @@ impl App {
         }
     }
 
-    fn compute_presence(&self) -> Presence {
+    fn compute_presence(&self) -> (Presence, bool) {
         let cfg = &self.cfg.current.island;
         let screen = self.monitor.rect;
         let (fullscreen, maximized) = foreground::screen_state(&foreground::app_windows(screen), screen);
-        presence(fullscreen, maximized, cfg)
+        (presence(fullscreen, maximized, cfg), fullscreen)
     }
 
     fn on_foreground(&mut self) {
-        let new = self.compute_presence();
+        let (new, fullscreen) = self.compute_presence();
+        let fs_changed = fullscreen != self.fullscreen;
+        self.fullscreen = fullscreen;
         if new == self.presence {
+            if fs_changed && self.presence != Presence::Hidden {
+                if let Err(e) = self.place(self.size, false) {
+                    log::debug(&format!("fullscreen offset place failed: {e}"));
+                }
+            }
+            if !self.paused && self.presence != Presence::Hidden && (comes_to_front(self.size, crate::monitors::game_holds_screen()) || self.presence == Presence::FullscreenClock) {
+                self.come_to_front();
+            }
             return;
         }
         let was_hidden = self.presence == Presence::Hidden;
@@ -1909,6 +2257,11 @@ impl App {
             self.follow_cursor();
             return;
         }
+        // Keep the island above other topmost bars (e.g. PowerToys Command Palette dock)
+        // that re-raise themselves without changing the foreground window.
+        if !self.paused && comes_to_front(self.size, crate::monitors::game_holds_screen()) && topmost_covers(self.hwnd(), self.target_rect) {
+            self.come_to_front();
+        }
         if self.dragging.is_some() || self.bar_drag.is_some() || self.tab_drag.is_some() || self.pressed_in || self.picker.is_some() {
             return;
         }
@@ -1916,6 +2269,13 @@ impl App {
         let now = unsafe { GetTickCount64() };
         let delay = self.cfg.current.island.hover_delay_ms;
         if self.size == SizeClass::Expanded {
+            if self.live_hover || self.controls_alpha > 0.0 {
+                self.live_hover = false;
+                self.controls_alpha = 0.0;
+                unsafe {
+                    let _ = KillTimer(Some(self.hwnd()), TIMER_LIVE_FADE);
+                }
+            }
             self.dwell.update(inside, now, delay);
             if inside {
                 self.held_until = None;
@@ -1924,6 +2284,25 @@ impl App {
                 self.schedule_collapse();
             }
             return;
+        }
+        let had_live = self.last_live.is_some();
+        let has_live = self.effective_live(now).is_some();
+        if had_live && !has_live {
+            self.refresh_rest();
+            self.redraw();
+        }
+        let want_live_hover = inside
+            && self.cfg.current.music.hover_controls
+            && !opens_on_hover(self.cfg.current.island.open_on)
+            && !self.paused
+            && self.presence != Presence::Hidden
+            && matches!(self.size, SizeClass::Collapsed | SizeClass::Music)
+            && has_live;
+        if want_live_hover != self.live_hover {
+            self.live_hover = want_live_hover;
+            unsafe {
+                SetTimer(Some(self.hwnd()), TIMER_LIVE_FADE, LIVE_FADE_MS, None);
+            }
         }
         if opens_on_hover(self.cfg.current.island.open_on) && self.dwell.update(inside, now, delay) {
             self.open_from_closed();
@@ -2049,10 +2428,12 @@ impl App {
 
     /// The area that counts as "on the island" right now.
     fn hot_zone(&self) -> RectI {
+        let px = |d: f32| (d * self.monitor.scale).round() as i32;
         if self.size == SizeClass::Expanded {
             hover_zone(self.target_rect, self.area.top)
+        } else if self.size == SizeClass::Slim {
+            slim_catch_zone(self.target_rect, self.monitor.rect.top, px(SLIM_PAD_X_DIP), px(SLIM_PAD_Y_DIP))
         } else {
-            let px = |d: f32| (d * self.monitor.scale).round() as i32;
             catch_zone(self.target_rect, self.area.top, self.monitor.rect.top, px(BAR_CLEAR_DIP), px(BAR_CATCH_DIP))
         }
     }
@@ -2228,6 +2609,31 @@ impl App {
                 }
                 Some(LRESULT(0))
             }
+            WM_TIMER if wparam.0 == TIMER_LIVE_FADE => {
+                let target = if self.live_hover { 1.0 } else { 0.0 };
+                let diff = target - self.controls_alpha;
+                if diff.abs() <= LIVE_FADE_STEP {
+                    self.controls_alpha = target;
+                    unsafe {
+                        let _ = KillTimer(Some(self.hwnd()), TIMER_LIVE_FADE);
+                    }
+                } else {
+                    self.controls_alpha += diff.signum() * LIVE_FADE_STEP;
+                }
+                self.redraw();
+                Some(LRESULT(0))
+            }
+            WM_TIMER if wparam.0 == TIMER_MARQUEE => {
+                if self.size == SizeClass::Music && !self.paused && self.presence != Presence::Hidden {
+                    self.redraw();
+                } else {
+                    self.marquee_on = false;
+                    unsafe {
+                        let _ = KillTimer(Some(self.hwnd()), TIMER_MARQUEE);
+                    }
+                }
+                Some(LRESULT(0))
+            }
             WM_TIMER if wparam.0 == TIMER_RECHECK => {
                 self.recheck_looks = self.recheck_looks.saturating_sub(1);
                 if self.recheck_looks == 0 {
@@ -2358,8 +2764,16 @@ impl App {
                 let (sx, sy) = ((lparam.0 & 0xFFFF) as i16 as i32, ((lparam.0 >> 16) & 0xFFFF) as i16 as i32);
                 let s = self.monitor.scale;
                 let (x, y) = ((sx - self.target_rect.left) as f32 / s, (sy - self.target_rect.top) as f32 / s);
-                // Over the tabs it goes from tab to tab: down is the next one.
-                if y < TAB_ROW_HEIGHT {
+                // Ctrl+scroll in the open Music panel switches between active media sessions.
+                const MK_CONTROL: usize = 0x0008;
+                if wparam.0 & MK_CONTROL != 0 && self.panels[self.active].id() == PanelId::Music {
+                    let action = if delta > 0 { crate::music::MusicAction::PrevSession } else { crate::music::MusicAction::NextSession };
+                    self.music_panel_action(&Action::Music(action));
+                    return Some(LRESULT(0));
+                }
+                // Shift+scroll anywhere on the opened island switches tabs, as does scrolling over the tab row.
+                const MK_SHIFT: usize = 0x0004;
+                if wparam.0 & MK_SHIFT != 0 || y < TAB_ROW_HEIGHT {
                     self.turn_tabs(-delta);
                     return Some(LRESULT(0));
                 }
@@ -2518,6 +2932,15 @@ impl App {
                 if !opens_on_hover(self.cfg.current.island.open_on) && !self.idle_hidden() && !self.shrinking
                     && (0..self.target_rect.width()).contains(&x) && (0..self.target_rect.height()).contains(&y)
                 {
+                    if self.live_hover && self.cfg.current.music.hover_controls {
+                        let s = self.monitor.scale;
+                        if let Some(hit) = hit_test(&self.hits, x as f32 / s, y as f32 / s).cloned() {
+                            if matches!(hit.action, Action::Music(_)) {
+                                self.music_panel_action(&hit.action);
+                                return Some(LRESULT(0));
+                            }
+                        }
+                    }
                     self.open_from_closed();
                 }
                 Some(LRESULT(0))
@@ -2838,14 +3261,35 @@ mod tests {
     }
 
     #[test]
-    fn the_island_comes_to_the_front_when_it_opens_or_shows_a_popup() {
-        // A top dock that slid out (or Windows' taskbar) may be in front of
-        // it by now; Store review: it opened behind a taskbar on top.
+    fn slim_catch_zone_pads_around_the_thin_line() {
+        let line = RectI { left: 900, top: 15, right: 1020, bottom: 20 };
+        assert_eq!(slim_catch_zone(line, 0, 16, 10), RectI { left: 884, top: 5, right: 1036, bottom: 30 });
+        let top_line = RectI { left: 900, top: 0, right: 1020, bottom: 5 };
+        assert_eq!(slim_catch_zone(top_line, 0, 16, 10), RectI { left: 884, top: 0, right: 1036, bottom: 15 });
+    }
+
+    #[test]
+    fn marquee_holds_at_ends_and_scrolls_steadily() {
+        assert_eq!(marquee_offset(0.0, 5000), 0.0);
+        assert_eq!(marquee_offset(120.0, 0), 0.0);
+        assert_eq!(marquee_offset(120.0, MARQUEE_HOLD_MS - 1), 0.0);
+        let mid = marquee_offset(120.0, MARQUEE_HOLD_MS + 2500);
+        assert!((mid - 60.0).abs() < 0.5, "halfway after 2.5s at 24 DIP/s, got {mid}");
+        assert_eq!(marquee_offset(120.0, MARQUEE_HOLD_MS + 5000), 120.0);
+        assert_eq!(marquee_offset(120.0, MARQUEE_HOLD_MS + 5000 + MARQUEE_HOLD_MS), 0.0);
+    }
+
+    #[test]
+    fn the_island_comes_to_the_front_when_not_over_a_game() {
+        // A top dock that slid out (PowerToys Command Palette, Windows' taskbar)
+        // may be in front of it by now; keep it on top unless a game holds the screen (#37).
         assert!(comes_to_front(SizeClass::Expanded, false));
         assert!(comes_to_front(SizeClass::Popup, false));
         assert!(comes_to_front(SizeClass::Level, false));
-        assert!(!comes_to_front(SizeClass::Collapsed, false), "closed, it stays put");
-        assert!(!comes_to_front(SizeClass::Idle, false));
+        assert!(comes_to_front(SizeClass::Collapsed, false));
+        assert!(comes_to_front(SizeClass::Idle, false));
+        assert!(comes_to_front(SizeClass::Music, false));
+        assert!(comes_to_front(SizeClass::Slim, false));
         assert!(!comes_to_front(SizeClass::Expanded, true), "never over a game holding the screen (#37)");
     }
 

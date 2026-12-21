@@ -232,6 +232,7 @@ pub trait Panel {
 }
 
 /// What the closed island shows for a live activity.
+#[derive(Clone)]
 pub struct Live {
     pub art: Option<windows::Win32::Graphics::Direct2D::ID2D1Bitmap1>,
     pub color: crate::config::Rgba,

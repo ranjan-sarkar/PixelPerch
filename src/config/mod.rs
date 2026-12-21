@@ -153,6 +153,8 @@ pub struct IslandCfg {
     pub radius_expanded: f32,
     /// Gap from the top edge; ignored when `shape = "hanging"`.
     pub top_offset: f32,
+    /// Gap from the top edge for the fullscreen clock pill; falls back to `top_offset` when not set.
+    pub fullscreen_top_offset: Option<f32>,
     pub collapse_delay_ms: u32,
     pub open_on: OpenOn,
     pub key: Hotkey,
@@ -192,6 +194,11 @@ impl IslandCfg {
     pub fn clock_scale(&self) -> f32 {
         self.clock_size.clamp(CLOCK_SIZE_MIN, CLOCK_SIZE_MAX) / 100.0
     }
+
+    /// Vertical offset (DIPs) for the fullscreen clock pill.
+    pub fn effective_fullscreen_top_offset(&self) -> f32 {
+        self.fullscreen_top_offset.unwrap_or(self.top_offset)
+    }
 }
 
 impl Default for IslandCfg {
@@ -205,6 +212,7 @@ impl Default for IslandCfg {
             radius_collapsed: 17.0,
             radius_expanded: 28.0,
             top_offset: 8.0,
+            fullscreen_top_offset: None,
             collapse_delay_ms: 350,
             open_on: OpenOn::Hover,
             key: Hotkey::default(),
@@ -369,7 +377,7 @@ impl Default for PopupsCfg {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize, Default)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MusicCfg {
     /// Synced lyrics from LRCLIB. The only network feature; off by default.
@@ -386,6 +394,26 @@ pub struct MusicCfg {
     pub icons_only: bool,
     /// The time between the cover and the bars on the closed island (#57).
     pub clock: bool,
+    /// While music plays and hover-to-open is off, hovering the closed island
+    /// replaces the time/title with previous, play/pause and next buttons.
+    pub hover_controls: bool,
+    /// Seconds to keep the closed music island & hover controls after pausing.
+    pub controls_hold_s: u32,
+}
+
+impl Default for MusicCfg {
+    fn default() -> Self {
+        Self {
+            lyrics: false,
+            closed_lyrics: false,
+            tint: false,
+            player: String::new(),
+            icons_only: false,
+            clock: false,
+            hover_controls: false,
+            controls_hold_s: 10,
+        }
+    }
 }
 
 /// The AI tab (#27): which of the well-known assistants it shows, and the

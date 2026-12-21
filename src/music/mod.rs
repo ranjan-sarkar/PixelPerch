@@ -22,6 +22,13 @@ pub struct MediaSnapshot {
     pub rate: f64,
     /// Encoded thumbnail (PNG/JPEG), present when the track has art.
     pub art: Option<std::sync::Arc<Vec<u8>>>,
+    /// 0-based index among all active (playing or paused) media sessions.
+    pub session_index: usize,
+    /// Total number of active (playing or paused) media sessions.
+    pub session_count: usize,
+    /// When the selected session is paused, another session that is currently playing
+    /// so the closed notch still shows active playback.
+    pub other_playing: Option<Box<MediaSnapshot>>,
 }
 
 /// Things the music panel can ask the session to do.
@@ -30,6 +37,11 @@ pub enum MusicAction {
     PlayPause,
     Next,
     Prev,
+    /// Switch to the previous / next active media session.
+    PrevSession,
+    NextSession,
+    /// Open or focus the app / browser tab playing the shown media.
+    OpenSource,
     /// Seek to a fraction (0..=1) of the track.
     Seek(f32),
 }

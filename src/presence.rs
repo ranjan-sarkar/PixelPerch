@@ -135,7 +135,7 @@ pub fn hover_zone(window: RectI, monitor_top: i32) -> RectI {
 /// line is a few px tall, so the strip runs from the bar's edge (`clear` px
 /// up) to at least `catch` px below the island's top.
 pub fn catch_zone(island: RectI, area_top: i32, monitor_top: i32, clear: i32, catch: i32) -> RectI {
-    if area_top <= monitor_top {
+    if area_top <= monitor_top || island.top < area_top {
         return island;
     }
     RectI { top: area_top - clear, bottom: island.bottom.max(area_top + catch), ..island }
@@ -155,6 +155,9 @@ mod tests {
         // An island taller than that keeps its own height.
         let tall = RectI { bottom: 120, ..line };
         assert_eq!(catch_zone(tall, 53, 0, 5, 35), RectI { top: 48, ..tall });
+        // An island pulled up into the bar with a negative offset matches its own exact bounds (no extra strip below).
+        let raised = RectI { left: 900, top: 15, right: 1100, bottom: 43 };
+        assert_eq!(catch_zone(raised, 53, 0, 5, 35), raised);
     }
 
     fn cfg(hide: bool, dodge: Dodge) -> IslandCfg {

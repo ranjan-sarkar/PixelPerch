@@ -129,8 +129,8 @@ pub fn island_rect(monitor: RectI, scale: f32, cfg: &IslandCfg, size: SizeClass)
     let w = (w_dip * scale).round() as i32;
     let h = (h_dip * scale).round() as i32;
     let top = match (cfg.shape, size) {
-        (_, SizeClass::Slim) | (Shape::Hanging, _) => monitor.top,
         (Shape::Floating, _) => monitor.top + (cfg.top_offset * scale).round() as i32,
+        (Shape::Hanging, _) => monitor.top,
     };
     let left = monitor.left + (monitor.width() - w) / 2;
     RectI { left, top, right: left + w, bottom: top + h }
@@ -238,7 +238,11 @@ mod tests {
                 let open = island_rect(monitor, scale, &cfg, SizeClass::Expanded);
                 // No more than that: open, it catches the clicks on all of it.
                 assert_eq!((frame.left, frame.right, frame.bottom), (open.left, open.right, open.bottom), "{shape:?} {scale}");
-                assert_eq!(frame.top, monitor.top, "the slim line is at the very top");
+                let expected_top = match shape {
+                    Shape::Hanging => monitor.top,
+                    Shape::Floating => monitor.top + (cfg.top_offset * scale).round() as i32,
+                };
+                assert_eq!(frame.top, expected_top, "{shape:?} {scale}");
             }
         }
     }
@@ -288,12 +292,16 @@ mod tests {
     }
 
     #[test]
-    fn slim_hugs_top_edge_even_when_floating() {
+    fn slim_follows_offset_when_floating() {
         let m = RectI { left: 0, top: 0, right: 1920, bottom: 1080 };
-        let cfg = IslandCfg::default();
+        let cfg = IslandCfg { shape: Shape::Floating, top_offset: -27.0, ..IslandCfg::default() };
         let r = island_rect(m, 1.25, &cfg, SizeClass::Slim);
-        assert_eq!((r.width(), r.height(), r.top), (150, 8, 0));
+        assert_eq!((r.width(), r.height(), r.top), (150, 8, -34));
         assert_eq!(corner_radius(&cfg, SizeClass::Slim, 1.25), 3.75);
+
+        let hang = IslandCfg { shape: Shape::Hanging, top_offset: -27.0, ..IslandCfg::default() };
+        let hr = island_rect(m, 1.25, &hang, SizeClass::Slim);
+        assert_eq!(hr.top, 0);
     }
 
     #[test]

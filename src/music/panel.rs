@@ -19,7 +19,7 @@ use crate::layout::RectF;
 use crate::log;
 use crate::panels::{Ctx, Live, Panel, PanelId};
 use crate::render::image::decode_art;
-use crate::ui::brand::Brands;
+use crate::ui::brand::{Brand, Brands};
 use crate::ui::hit::{Action, HitRegion};
 use crate::ui::painter::{Align, Painter, TextStyle};
 
@@ -174,6 +174,7 @@ fn local_update(s: &mut MediaSnapshot, a: MusicAction, now: u64) {
             s.position_ms = 0;
             s.updated_at_ms = now;
         }
+        MusicAction::PrevSession | MusicAction::NextSession | MusicAction::OpenSource => {}
     }
 }
 
@@ -201,7 +202,7 @@ fn ink_on(c: Rgba) -> Rgba {
     if lum >= 140.0 { ON_ACCENT } else { Rgba(0xFF, 0xFF, 0xFF, 0xFF) }
 }
 
-/// A small rounded label; returns how wide it is.
+/// A small rounded label, optionally with a brand logo or coloured dot on the left; returns how wide it is.
 fn chip(p: &mut Painter, x: f32, y: f32, label: &str, fg: Rgba, bg: Rgba) -> f32 {
     let st = TextStyle { size: 10.5, weight: 600, color: fg, align: Align::Center, ..TextStyle::default() };
     let w = p.text_width(label, &st).ceil() + 2.0 * CHIP_PAD;
@@ -211,29 +212,129 @@ fn chip(p: &mut Painter, x: f32, y: f32, label: &str, fg: Rgba, bg: Rgba) -> f32
     w
 }
 
-/// Title, artist (in the accent colour), then the app it plays in and,
-/// while paused, a "Paused" label.
-fn draw_titles(p: &mut Painter, r: RectF, s: &MediaSnapshot, accent: Rgba, playing: bool) {
+/// Identifies the source name, optional bundled `Brand` logo, and fallback badge colour
+/// for a media session (including YouTube / YouTube Music playing inside a browser).
+fn source_info(s: &MediaSnapshot) -> (String, Option<Brand>, Option<Rgba>) {
+    let id = s.app_id.to_ascii_lowercase();
+    let meta = format!("{} {} {}", s.title, s.artist, s.album).to_ascii_lowercase();
+    if id.contains("youtubemusic") || id.contains("youtube music") || meta.contains("youtube music") || meta.contains("music.youtube") {
+        return ("YouTube Music".to_string(), Some(Brand::YouTubeMusic), Some(Rgba(0xFF, 0x00, 0x00, 0xFF)));
+    }
+    if id.contains("youtube") || meta.contains("youtube") {
+        return ("YouTube".to_string(), Some(Brand::YouTube), Some(Rgba(0xFF, 0x00, 0x00, 0xFF)));
+    }
+    if id.contains("spotify") || meta.contains("spotify") {
+        return ("Spotify".to_string(), None, Some(Rgba(0x1D, 0xB9, 0x54, 0xFF)));
+    }
+    if id.contains("applemusic") {
+        return ("Apple Music".to_string(), None, Some(Rgba(0xFA, 0x24, 0x3C, 0xFF)));
+    }
+    if id.contains("soundcloud") || meta.contains("soundcloud") {
+        return ("SoundCloud".to_string(), None, Some(Rgba(0xFF, 0x55, 0x00, 0xFF)));
+    }
+    let name = app_name(&s.app_id);
+    let color = match name.as_str() {
+        "Chrome" => Some(Rgba(0x42, 0x85, 0xF4, 0xFF)),
+        "Edge" => Some(Rgba(0x00, 0x78, 0xD4, 0xFF)),
+        "Brave" => Some(Rgba(0xFB, 0x54, 0x2B, 0xFF)),
+        "Firefox" => Some(Rgba(0xFF, 0x71, 0x39, 0xFF)),
+        "Opera" => Some(Rgba(0xFF, 0x1B, 0x2D, 0xFF)),
+        "Vivaldi" => Some(Rgba(0xEF, 0x39, 0x39, 0xFF)),
+        "Media Player" => Some(Rgba(0x00, 0x78, 0xD4, 0xFF)),
+        "Zen" => Some(Rgba(0xFF, 0x6B, 0x4A, 0xFF)),
+        _ => None,
+    };
+    (name, None, color)
+}
+
+fn source_chip(
+    p: &mut Painter,
+    brands: &mut Brands,
+    x: f32,
+    y: f32,
+    label: &str,
+    brand: Option<Brand>,
+    dot: Option<Rgba>,
+    fg: Rgba,
+    bg: Rgba,
+) -> f32 {
+    let icon_pad = if brand.is_some() {
+        15.0
+    } else if dot.is_some() {
+        11.0
+    } else {
+        0.0
+    };
+    let st = TextStyle { size: 10.5, weight: 600, color: fg, align: Align::Left, ..TextStyle::default() };
+    let tw = p.text_width(label, &st).ceil();
+    let w = tw + icon_pad + 2.0 * CHIP_PAD;
+    let r = RectF { x, y, w, h: CHIP_H };
+    p.round_rect(r, CHIP_H / 2.0, bg);
+    if let Some(b) = brand {
+        let ir = RectF { x: x + CHIP_PAD - 1.0, y: y + (CHIP_H - 11.0) / 2.0, w: 11.0, h: 11.0 };
+        brands.draw(p, b, ir);
+    } else if let Some(c) = dot {
+        p.circle(x + CHIP_PAD + 3.0, y + CHIP_H / 2.0, 3.2, c);
+    }
+    p.text(label, RectF { x: x + CHIP_PAD + icon_pad, y, w: tw + 2.0, h: CHIP_H }, &st);
+    w
+}
+
+/// Title, artist (in the accent colour), then the app/website it plays in (with icon)
+/// and, while paused, a "Paused" label.
+fn draw_titles(p: &mut Painter, brands: &mut Brands, r: RectF, s: &MediaSnapshot, accent: Rgba, playing: bool) {
     let theme = p.theme.clone();
     let mid = r.y + r.h / 2.0;
     let title = TextStyle { size: 18.0, weight: 700, color: theme.text, ..TextStyle::default() };
     let name = if s.title.is_empty() { tr("Unknown title") } else { s.title.as_str() };
     p.text(name, RectF { y: mid - 32.0, h: 26.0, ..r }, &title);
     let artist = TextStyle { size: 13.5, weight: 600, color: accent, ..TextStyle::default() };
-    let app = app_name(&s.app_id);
+    let (src_name, src_brand, src_color) = source_info(s);
     // Browsers often send no artist: where it plays goes in its place, once.
-    let (second, app_chip) = if s.artist.is_empty() { (app.as_str(), None) } else { (s.artist.as_str(), Some(app.as_str())) };
+    let (second, app_chip) = if s.artist.is_empty() { (src_name.as_str(), None) } else { (s.artist.as_str(), Some(src_name.as_str())) };
     p.text(second, RectF { y: mid - 5.0, h: 20.0, ..r }, &artist);
     let Rgba(red, green, blue, _) = theme.text;
     let faint = Rgba(red, green, blue, 0x16);
     let mut x = r.x;
     if let Some(app) = app_chip.filter(|a| !a.is_empty()) {
-        x += chip(p, x, mid + 19.0, app, theme.subtext, faint) + 6.0;
+        x += source_chip(p, brands, x, mid + 19.0, app, src_brand, src_color, theme.subtext, faint) + 6.0;
+    } else if src_brand.is_some() || src_color.is_some() {
+        x += source_chip(p, brands, x, mid + 19.0, &src_name, src_brand, src_color, theme.subtext, faint) + 6.0;
     }
     if !playing {
         let Rgba(ar, ag, ab, _) = accent;
         chip(p, x, mid + 19.0, tr("Paused"), accent, Rgba(ar, ag, ab, 0x26));
     }
+}
+
+/// Left/right switcher at the top-right of the open Music panel when multiple
+/// active (playing or paused) media sessions exist.
+fn draw_session_switcher(p: &mut Painter, area: RectF, s: &MediaSnapshot, hits: &mut Vec<HitRegion>) {
+    if s.session_count <= 1 {
+        return;
+    }
+    let theme = p.theme.clone();
+    let Rgba(red, green, blue, _) = theme.text;
+    let faint = Rgba(red, green, blue, 0x16);
+    let label = format!("{}/{}", s.session_index + 1, s.session_count);
+    let st = TextStyle { size: 10.5, weight: 600, color: theme.subtext, align: Align::Center, ..TextStyle::default() };
+    let lw = p.text_width(&label, &st).ceil() + 8.0;
+    let h = 20.0;
+    let btn_w = 20.0;
+    let total_w = btn_w + 4.0 + lw + 4.0 + btn_w;
+    let mut x = area.x + area.w - total_w;
+    let y = area.y + 4.0;
+    let left_r = RectF { x, y, w: btn_w, h };
+    p.round_rect(left_r, h / 2.0, faint);
+    p.icon('\u{E76B}', left_r, 9.5, theme.text);
+    hits.push(HitRegion { rect: left_r, action: Action::Music(MusicAction::PrevSession), drag: false });
+    x += btn_w + 4.0;
+    p.text(&label, RectF { x, y, w: lw, h }, &st);
+    x += lw + 4.0;
+    let right_r = RectF { x, y, w: btn_w, h };
+    p.round_rect(right_r, h / 2.0, faint);
+    p.icon('\u{E76C}', right_r, 9.5, theme.text);
+    hits.push(HitRegion { rect: right_r, action: Action::Music(MusicAction::NextSession), drag: false });
 }
 
 /// Previous, play/pause (a filled circle in the accent) and next, at the
@@ -256,7 +357,7 @@ fn draw_controls(
             MusicAction::Prev => Some(prev),
             MusicAction::PlayPause => Some(play),
             MusicAction::Next => Some(next),
-            MusicAction::Seek(_) => None,
+            MusicAction::Seek(_) | MusicAction::PrevSession | MusicAction::NextSession | MusicAction::OpenSource => None,
         };
         if let Some(x) = x {
             let alpha = (k * 64.0) as u8;
@@ -329,6 +430,7 @@ pub fn app_name(app_id: &str) -> String {
         ("vivaldi", "Vivaldi"),
         ("308046b0af4a39cb", "Firefox"),
         ("firefox", "Firefox"),
+        ("zen", "Zen"),
         ("zunemusic", "Media Player"),
         ("applemusic", "Apple Music"),
         ("youtube", "YouTube"),
@@ -359,6 +461,64 @@ fn player_row<'a>(apps: &'a [AppVolume], app_id: &str) -> Option<&'a AppVolume> 
         let stem = exe.strip_suffix(".exe").unwrap_or(&exe);
         !stem.is_empty() && tokens.iter().any(|t| *t == stem || (stem.len() >= 4 && t.starts_with(stem)))
     })
+}
+
+/// Focuses the open window matching `title` (for browser tabs) or `app_id`;
+/// returns false when no matching window is found.
+fn focus_source_window(app_id: &str, title: &str) -> bool {
+    use windows::Win32::Foundation::{HWND, LPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowTextW, IsIconic, IsWindowVisible, SW_RESTORE, SetForegroundWindow, ShowWindow,
+    };
+    use windows::core::BOOL;
+
+    struct Search {
+        title_needle: String,
+        app_needle: String,
+        by_title: Option<HWND>,
+        by_app: Option<HWND>,
+    }
+
+    unsafe extern "system" fn each(hwnd: HWND, lp: LPARAM) -> BOOL {
+        let s = unsafe { &mut *(lp.0 as *mut Search) };
+        unsafe {
+            if !IsWindowVisible(hwnd).as_bool() {
+                return BOOL(1);
+            }
+            let mut buf = [0u16; 512];
+            let n = GetWindowTextW(hwnd, &mut buf);
+            if n <= 0 {
+                return BOOL(1);
+            }
+            let text = String::from_utf16_lossy(&buf[..n as usize]).to_ascii_lowercase();
+            if s.by_title.is_none() && !s.title_needle.is_empty() && text.contains(&s.title_needle) {
+                s.by_title = Some(hwnd);
+                return BOOL(0);
+            }
+            if s.by_app.is_none() && !s.app_needle.is_empty() && text.contains(&s.app_needle) {
+                s.by_app = Some(hwnd);
+            }
+        }
+        BOOL(1)
+    }
+
+    let friendly = app_name(app_id).to_ascii_lowercase();
+    let title_needle = title.trim().to_ascii_lowercase();
+    let mut search = Search {
+        title_needle: if title_needle.len() >= 3 { title_needle } else { String::new() },
+        app_needle: if friendly.len() >= 3 { friendly } else { String::new() },
+        by_title: None,
+        by_app: None,
+    };
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&mut search as *mut _ as isize));
+        let Some(hwnd) = search.by_title.or(search.by_app) else { return false };
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
+        let _ = SetForegroundWindow(hwnd);
+        true
+    }
 }
 
 fn now_ms() -> u64 {
@@ -542,7 +702,7 @@ impl MusicPanel {
     /// from the session replaces it.
     fn apply_local(&mut self, a: MusicAction) {
         let now = now_ms();
-        if !matches!(a, MusicAction::Seek(_)) {
+        if !matches!(a, MusicAction::Seek(_) | MusicAction::PrevSession | MusicAction::NextSession | MusicAction::OpenSource) {
             self.pressed = Some((a, now));
         }
         if let Some(s) = &mut self.snap {
@@ -622,7 +782,10 @@ impl Panel for MusicPanel {
         let (art, text, ctl) = row_boxes(area, top);
         let phase = s.playing.then(|| wave_phase(now));
         self.draw_art(p, art, accent, phase);
-        draw_titles(p, text, &s, accent, s.playing);
+        draw_titles(p, &mut self.brands, text, &s, accent, s.playing);
+        let source_rect = RectF { x: art.x, y: art.y, w: (text.x + text.w) - art.x, h: art.h };
+        hits.push(HitRegion { rect: source_rect, action: Action::Music(MusicAction::OpenSource), drag: false });
+        draw_session_switcher(p, area, &s, hits);
         let glow = self.pressed.and_then(|(a, at)| press_glow(now.saturating_sub(at)).map(|k| (a, k)));
         draw_controls(p, ctl, s.playing, accent, glow, hits);
         self.draw_volume(p, ctl, accent, hits);
@@ -674,6 +837,15 @@ impl Panel for MusicPanel {
             Action::Listen(i) => {
                 if let Some(place) = self.places.get(*i) {
                     crate::controls::system::open(&place.target);
+                    ctx.tx.send(AppEvent::CloseIsland);
+                }
+                false
+            }
+            Action::Music(MusicAction::OpenSource) => {
+                if let Some(s) = &self.snap {
+                    if !focus_source_window(&s.app_id, &s.title) && !s.app_id.is_empty() {
+                        crate::taskbar::pins::launch_app(&s.app_id);
+                    }
                     ctx.tx.send(AppEvent::CloseIsland);
                 }
                 false
@@ -773,10 +945,14 @@ impl Panel for MusicPanel {
 
     fn live(&self) -> Option<Live> {
         let s = self.snap.as_ref()?;
-        if !s.playing {
+        let active = if s.playing {
+            s
+        } else if let Some(other) = s.other_playing.as_deref().filter(|o| o.playing) {
+            other
+        } else {
             return None;
-        }
-        let (lyric, next_lyric_ms) = if self.lyrics_on && self.closed_lyrics_on {
+        };
+        let (lyric, next_lyric_ms) = if std::ptr::eq(active, s) && self.lyrics_on && self.closed_lyrics_on {
             let pos = estimate_position(s, now_ms());
             self.lines_for(&(s.title.clone(), s.artist.clone()))
                 .map(|lines| live_lyric(lines, pos))
@@ -784,12 +960,13 @@ impl Panel for MusicPanel {
         } else {
             (None, None)
         };
+        let art = if std::ptr::eq(active, s) { self.art.clone() } else { None };
         Some(Live {
-            art: self.art.clone(),
+            art,
             color: self.art_accent.unwrap_or(Rgba(0xFF, 0xFF, 0xFF, 0xFF)),
             playing: true,
-            title: s.title.clone(),
-            artist: s.artist.clone(),
+            title: active.title.clone(),
+            artist: active.artist.clone(),
             lyric,
             next_lyric_ms,
         })
@@ -954,6 +1131,9 @@ mod tests {
             updated_at_ms: now_ms(),
             rate: 1.0,
             art: None,
+            session_index: 0,
+            session_count: 1,
+            other_playing: None,
         });
         m.art_accent = Some(Rgba(0xFF, 0xA8, 0x8C, 0xFF));
         m.volume = Some((0.62, false));
