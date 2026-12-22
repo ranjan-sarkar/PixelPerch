@@ -29,6 +29,11 @@ pub struct MediaSnapshot {
     /// When the selected session is paused, another session that is currently playing
     /// so the closed notch still shows active playback.
     pub other_playing: Option<Box<MediaSnapshot>>,
+    /// The player said it can't jump to another place in the track (#244).
+    pub no_seek: bool,
+    /// Which of the open players this is, and how many there are (#261).
+    pub player: usize,
+    pub players: usize,
 }
 
 /// Things the music panel can ask the session to do.
@@ -44,4 +49,6 @@ pub enum MusicAction {
     OpenSource,
     /// Seek to a fraction (0..=1) of the track.
     Seek(f32),
+    /// Shows the next open player (#261).
+    Switch,
 }

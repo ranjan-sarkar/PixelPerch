@@ -17,7 +17,7 @@ use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::Win32::System::SystemInformation::{GetSystemTimeAsFileTime, GetTickCount64};
 use windows::core::Result;
 
-use super::timeline::{ART_RETRIES, SessionState, art_retry_due, choose_art, pick_session, prefer};
+use super::timeline::{ART_RETRIES, SessionState, art_retry_due, choose_art, held, pick_session, prefer};
 use super::{MediaSnapshot, MusicAction};
 use crate::events::{AppEvent, EventSender};
 use crate::log;
@@ -82,6 +82,8 @@ struct State {
     art_tries: u8,
     art_pending: bool,
     last_sent: Option<Option<MediaSnapshot>>,
+    /// The player switched to by hand, and when (#261).
+    hand: Option<(Session, u64)>,
 }
 
 /// Wait between looks for art that arrives after the title.
@@ -144,6 +146,7 @@ impl MusicService {
     /// Sends a button press to the shown session. Never blocks the caller.
     pub fn act(&self, a: MusicAction) {
         match a {
+            MusicAction::Switch => return self.switch(),
             MusicAction::PrevSession | MusicAction::NextSession => {
                 let delta: isize = if a == MusicAction::NextSession { 1 } else { -1 };
                 let weak = Arc::downgrade(&self.shared);
@@ -170,10 +173,33 @@ impl MusicService {
                 let ms = (f.clamp(0.0, 1.0) as f64 * shown.duration_ms as f64) as i64;
                 s.TryChangePlaybackPositionAsync(shown.start_ticks + ms * TICKS_PER_MS).map(drop)
             }
-            MusicAction::PrevSession | MusicAction::NextSession | MusicAction::OpenSource => return,
+            MusicAction::PrevSession | MusicAction::NextSession | MusicAction::OpenSource | MusicAction::Switch => return,
         };
         if let Err(e) = r {
             log::debug(&format!("media action failed: {e}"));
+        }
+    }
+}
+
+impl MusicService {
+    /// Shows the next open player; on its own thread, as it reads them all.
+    fn switch(&self) {
+        let Some(shown) = self.shared.shown.lock().ok().and_then(|s| s.session.clone()) else { return };
+        let weak = Arc::downgrade(&self.shared);
+        let spawned = std::thread::Builder::new().name("music-switch".into()).spawn(move || {
+            unsafe {
+                let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            }
+            let Some(shared) = weak.upgrade() else { return };
+            if let Ok(mut st) = shared.state.lock() {
+                let at = st.sessions.iter().position(|t| t.session == shown).map_or(0, |i| i + 1);
+                let next = st.sessions.get(at).or(st.sessions.first()).map(|t| t.session.clone());
+                st.hand = next.map(|s| (s, now_ms()));
+            }
+            refresh(&weak);
+        });
+        if let Err(e) = spawned {
+            log::debug(&format!("music switch: {e}"));
         }
     }
 }
@@ -324,7 +350,11 @@ fn refresh(weak: &Weak<Shared>) {
         st.manual_session = None;
     }
     let player = PLAYER.lock().map(|p| p.clone()).unwrap_or_default();
-    let pick = manual.or_else(|| prefer(&states, &player)).or_else(|| {
+    let hand = st.hand.as_ref().and_then(|(s, since)| held(&states, st.sessions.iter().position(|t| t.session == *s), *since));
+    if hand.is_none() {
+        st.hand = None;
+    }
+    let pick = manual.or(hand).or_else(|| prefer(&states, &player)).or_else(|| {
         pick_session(&states, current_id.as_deref()).map(|i| if !states[i].playing && current.is_some() { current.unwrap_or(i) } else { i })
     });
 
@@ -434,6 +464,8 @@ fn snapshot(st: &mut State, i: usize) -> Option<(MediaSnapshot, i64)> {
     let info = t.session.GetPlaybackInfo().ok();
     let raw_rate = info.as_ref().and_then(|p| p.PlaybackRate().ok()).and_then(|r| r.Value().ok()).unwrap_or(1.0);
     let rate = if raw_rate.is_finite() && raw_rate > 0.0 { raw_rate } else { 1.0 };
+    // Only a clear no: a player that doesn't say keeps a bar to drag.
+    let no_seek = info.as_ref().and_then(|p| p.Controls().ok()).and_then(|c| c.IsPlaybackPositionEnabled().ok()) == Some(false);
     let (position_ms, duration_ms, start_ticks, updated_at_ms) = match t.session.GetTimelineProperties() {
         Ok(tl) => {
             let start = tl.StartTime().map(|d| d.duration).unwrap_or(0);
@@ -482,6 +514,9 @@ fn snapshot(st: &mut State, i: usize) -> Option<(MediaSnapshot, i64)> {
             session_index: i,
             session_count,
             other_playing: None,
+            no_seek,
+            player: i,
+            players: st.sessions.len(),
         },
         start_ticks,
     ))
@@ -508,6 +543,9 @@ fn playing_snapshot(t: &Tracked) -> Option<MediaSnapshot> {
         session_index: 0,
         session_count: 0,
         other_playing: None,
+        no_seek: true,
+        player: 0,
+        players: 0,
     })
 }
 

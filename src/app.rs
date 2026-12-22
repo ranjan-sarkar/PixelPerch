@@ -22,9 +22,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{HSTRING, Result, w};
 
 use crate::i18n::{tr, trf};
-use crate::config::{self, Config, ConfigHolder, Dodge, FollowMode};
+use crate::config::{self, ClockDate, Config, ConfigHolder, Dodge, FollowMode};
 use crate::events::{
-    AppEvent, EventSender, WM_APP_ANIM_DONE, WM_APP_EVENT, WM_APP_FOREGROUND, WM_APP_FRAME, WM_APP_PICKER, WM_APP_PREVIEW, WM_APP_QUIT, WM_APP_SHOW, WM_APP_TRAY,
+    AppEvent, EventSender, WM_APP_ANIM_DONE, WM_APP_EVENT, WM_APP_FOREGROUND, WM_APP_FRAME, WM_APP_GPU_LOST, WM_APP_PICKER, WM_APP_PREVIEW, WM_APP_QUIT, WM_APP_SHOW, WM_APP_TRAY,
 };
 use crate::layout::{RectF, RectI, SizeClass, corner_radius, frame_rect, island_rect, island_size_dip};
 use crate::log;
@@ -91,15 +91,22 @@ const TIMER_KEYS: usize = 10;
 const TIMER_AREA: usize = 13;
 /// Windows has changed its colours: a look at the accent once they have settled.
 const TIMER_ACCENT: usize = 15;
+/// The graphics device is gone: starts again once there is one (#189).
+const TIMER_GPU: usize = 17;
+const GPU_CHECK_MS: u32 = 2000;
+/// The island has been closed for a while: spare memory goes back.
+const TIMER_REST: usize = 16;
+/// How long after it closes (and after the start).
+const REST_MS: u32 = 15_000;
 const ACCENT_WAIT_MS: u32 = 300;
 /// One-shot timer for the next synced lyric line on the closed island.
-const TIMER_LYRIC: usize = 16;
+const TIMER_LYRIC: usize = 18;
 /// Smooth cross-fade for closed music hover controls (~100 ms at 60 fps).
-const TIMER_LIVE_FADE: usize = 17;
+const TIMER_LIVE_FADE: usize = 19;
 const LIVE_FADE_MS: u32 = 16;
 const LIVE_FADE_STEP: f32 = 0.16;
 /// Slow steady scroll for long song titles on the closed music island.
-const TIMER_MARQUEE: usize = 18;
+const TIMER_MARQUEE: usize = 20;
 const MARQUEE_MS: u32 = 33;
 const MARQUEE_HOLD_MS: u64 = 1200;
 const MARQUEE_SPEED: f32 = 24.0;
@@ -114,6 +121,8 @@ const BAR_CATCH_DIP: f32 = 30.0;
 /// Extra hover margin around the thin line (`SizeClass::Slim`) so it's easy to hit (DIP).
 const SLIM_PAD_X_DIP: f32 = 16.0;
 const SLIM_PAD_Y_DIP: f32 = 10.0;
+/// How near the top edge the pointer makes a hidden island look again (DIP).
+const HIDDEN_RECHECK_BAND_DIP: f32 = 40.0;
 const DAILY_MS: u32 = 30 * 60_000;
 /// The idle island while a timer runs.
 const COUNTDOWN_MS: u32 = 1000;
@@ -146,6 +155,9 @@ const FADE_IN_DELAY_MS: i64 = 90;
 
 pub struct App {
     pub cfg: ConfigHolder,
+    started: std::time::Instant,
+    /// The graphics device is gone, and a new start waits for one.
+    gpu_lost: bool,
     config_text: String,
     tx: EventSender,
     rx: Receiver<AppEvent>,
@@ -538,10 +550,10 @@ fn draw_indicator(p: &mut Painter, ind: &crate::panels::StripIndicator, slot: Re
 
 /// The closed island with nothing going on: the time, the day (or what is
 /// left of a running timer), and a dot for unread notifications.
-fn draw_idle(p: &mut Painter, area: RectF, theme: &crate::config::Theme, dot: Option<crate::panels::StripIndicator>, countdown: Option<String>, scale: f32) {
+fn draw_idle(p: &mut Painter, area: RectF, theme: &crate::config::Theme, date: ClockDate, dot: Option<crate::panels::StripIndicator>, countdown: Option<String>, scale: f32) {
     let time = clock::clock_text().0;
     let soft_color = if countdown.is_some() { theme.accent } else { theme.subtext };
-    let day = countdown.unwrap_or_else(clock::day_text);
+    let day = countdown.unwrap_or_else(|| clock::day_text(date));
     let base_text = IDLE_TEXT * scale;
     let base_gap = IDLE_GAP * scale;
     let base_pad = IDLE_PAD * scale;
@@ -552,7 +564,7 @@ fn draw_idle(p: &mut Painter, area: RectF, theme: &crate::config::Theme, dot: Op
         None => 0.0,
     };
     let width = |p: &mut Painter, s: &str, st: &TextStyle| p.text_width(s, st).ceil() + 1.0;
-    let (tw, dw) = (width(p, &time, &bold), width(p, &day, &soft));
+    let (tw, dw) = (width(p, &time, &bold), if day.is_empty() { 0.0 } else { width(p, &day, &soft) });
     // Longer words in some languages: smaller, then without the day (#47).
     let (k, show_day) = idle_fit_scaled(area.w, tw, dw, mark, base_gap, base_pad);
     let (bold, soft) = (TextStyle { size: base_text * k, ..bold }, TextStyle { size: base_text * k, ..soft });
@@ -576,6 +588,10 @@ fn idle_fit(w: f32, tw: f32, dw: f32, mark: f32) -> (f32, bool) {
 
 fn idle_fit_scaled(w: f32, tw: f32, dw: f32, mark: f32, gap: f32, pad: f32) -> (f32, bool) {
     let room = w - 2.0 * pad;
+    // Only the time is wanted (#163).
+    if dw <= 0.0 {
+        return ((room / (tw + mark)).min(1.0), false);
+    }
     let all = tw + gap + dw + mark;
     if all <= room {
         return (1.0, true);
@@ -615,10 +631,11 @@ fn tab_on_open(popup: Option<&PopupKind>, ids: &[PanelId], active: usize) -> usi
     }
 }
 
-/// The app a click on `popup` opens: a notification's, when known.
-fn app_of_popup(popup: Option<&PopupKind>) -> Option<&str> {
+/// The app (its id and name) a click on `popup` opens: a notification's,
+/// when known.
+fn app_of_popup(popup: Option<&PopupKind>) -> Option<(&str, &str)> {
     match popup {
-        Some(PopupKind::Notification { aumid, .. }) if !aumid.is_empty() => Some(aumid),
+        Some(PopupKind::Notification { aumid, app, .. }) if !aumid.is_empty() => Some((aumid, app)),
         _ => None,
     }
 }
@@ -672,7 +689,10 @@ impl App {
         crate::music::session::set_player(&cfg.music.player);
         let panels = arrange_panels(&panel_ids(&cfg), Vec::new(), &tx);
         config::watch::spawn(config::data_dir(), tx.clone());
+        crate::render::lost::tell(hwnd);
         let mut app = App {
+            started: std::time::Instant::now(),
+            gpu_lost: false,
             cfg: ConfigHolder { current: cfg },
             config_text: read_config_text(),
             tx,
@@ -830,6 +850,7 @@ impl App {
         }
         self.update_volume_keys();
         self.update_daily();
+        self.rest_later();
         update::sync(self.cfg.current.general.updates, &self.tx);
         self.update_hotkeys();
         if !self.cfg.current.preview.enabled {
@@ -1342,6 +1363,7 @@ impl App {
         // Without a picture there is no colour of its own to take.
         self.follow_music_colour(live.as_ref().filter(|l| l.art.is_some()).map(|l| l.color));
         let clock_on = self.cfg.current.music.clock;
+        let date = self.cfg.current.island.clock_date;
         let controls_alpha = if self.cfg.current.music.hover_controls && !opens_on_hover(self.cfg.current.island.open_on) {
             self.controls_alpha
         } else {
@@ -1381,7 +1403,7 @@ impl App {
                 }
                 SizeClass::Idle => {
                     let dot = panels.iter().find_map(|p| p.strip_indicator());
-                    draw_idle(p, full, &theme, dot, panels.iter().find_map(|p| p.countdown()), clock_scale);
+                    draw_idle(p, full, &theme, date, dot, panels.iter().find_map(|p| p.countdown()), clock_scale);
                 }
                 SizeClass::Level | SizeClass::Popup if popup_kind.is_some() => {
                     if let Some(k) = &popup_kind {
@@ -1406,7 +1428,7 @@ impl App {
                                 if mid_alpha > 0.01 {
                                     let faded = scale_theme(&theme, mid_alpha);
                                     let dot = panels.iter().find_map(|p| p.strip_indicator());
-                                    draw_idle(p, right_r, &faded, dot, panels.iter().find_map(|p| p.countdown()), 1.0);
+                                    draw_idle(p, right_r, &faded, date, dot, panels.iter().find_map(|p| p.countdown()), 1.0);
                                 }
                                 if controls_alpha > 0.01 {
                                     draw_live_controls(p, right_r, l, &theme, controls_alpha, &mut hits);
@@ -1416,7 +1438,7 @@ impl App {
                                 if mid_alpha > 0.01 {
                                     let faded = scale_theme(&theme, mid_alpha);
                                     let dot = panels.iter().find_map(|p| p.strip_indicator());
-                                    draw_idle(p, mid, &faded, dot, panels.iter().find_map(|p| p.countdown()), 1.0);
+                                    draw_idle(p, mid, &faded, date, dot, panels.iter().find_map(|p| p.countdown()), 1.0);
                                 }
                                 if controls_alpha > 0.01 {
                                     draw_live_controls(p, mid, l, &theme, controls_alpha, &mut hits);
@@ -1720,7 +1742,6 @@ impl App {
         if self.size != SizeClass::Expanded {
             return;
         }
-        self.dwell.block_until_leave();
         self.end_tab_drag();
         self.dragging = None;
         self.bar_drag = None;
@@ -1740,6 +1761,18 @@ impl App {
         self.with_active(|p, ctx| p.on_close(ctx));
         if let Err(e) = self.place(self.rest_size(), true) {
             log::debug(&format!("collapse failed: {e}"));
+        }
+        if self.cursor_inside() {
+            self.dwell.block_until_leave();
+        } else {
+            self.dwell = HoverDwell::default();
+        }
+        self.rest_later();
+    }
+
+    fn rest_later(&self) {
+        unsafe {
+            SetTimer(Some(self.hwnd()), TIMER_REST, REST_MS, None);
         }
     }
 
@@ -1847,7 +1880,7 @@ impl App {
                     self.cfg.current.panels = list;
                     crate::settings::window::reread();
                 }
-                Err(e) => log::debug(&e),
+                Err(e) => log::debug(&e.to_string()),
             }
         }
         moved
@@ -2003,6 +2036,7 @@ impl App {
             AppEvent::Media(_)
             | AppEvent::Lyrics { .. }
             | AppEvent::Weather { .. }
+            | AppEvent::Places { .. }
             | AppEvent::TimerEnded(_)
             | AppEvent::ReminderDue
             | AppEvent::CalendarsChanged
@@ -2071,6 +2105,10 @@ impl App {
     }
 
     fn apply_autostart(&self) {
+        // A test's app is never the one Windows starts.
+        if cfg!(test) {
+            return;
+        }
         if let Err(e) = crate::autostart::apply(self.cfg.current.general.start_with_windows) {
             log::debug(&format!("start with windows failed: {e}"));
         }
@@ -2239,6 +2277,7 @@ impl App {
         self.presence = new;
         if new == Presence::Hidden {
             self.collapse();
+            self.dwell = HoverDwell::default();
         } else if new == Presence::FullscreenClock {
             self.collapse();
             self.waiting.extend(self.popups.clear());
@@ -2257,6 +2296,9 @@ impl App {
                 log::debug(&format!("presence place failed: {e}"));
             }
             if was_hidden {
+                if !crate::monitors::game_holds_screen() {
+                    self.come_to_front();
+                }
                 self.redraw();
                 let _ = self.visual.set_content_opacity(1.0);
             }
@@ -2273,9 +2315,21 @@ impl App {
             return;
         }
         if self.presence.blocks_island() {
-            // Hidden or clock-only for a fullscreen app: only follow the cursor to a screen without one.
+            // Hidden or clock-only for a fullscreen app: only follow the cursor to a
+            // screen without one, and at this screen's top edge look again whether
+            // the fullscreen app is still there.
             self.follow_cursor();
-            return;
+            let band = (HIDDEN_RECHECK_BAND_DIP * self.monitor.scale).round() as i32;
+            if self.presence.blocks_island()
+                && self.monitor.rect.contains(pt.x, pt.y)
+                && pt.y <= self.monitor.rect.top + band
+            {
+                foreground::refresh_hook();
+                self.on_foreground();
+            }
+            if self.presence.blocks_island() {
+                return;
+            }
         }
         // Keep the island above other topmost bars (e.g. PowerToys Command Palette dock)
         // that re-raise themselves without changing the foreground window.
@@ -2367,26 +2421,51 @@ impl App {
         match cmd {
             TrayCommand::OpenSettings => self.open_settings(),
             TrayCommand::TogglePause => self.set_paused(!self.paused),
-            TrayCommand::Restart => unsafe {
-                // Release the single-instance mutex so the new copy can start.
-                let _ = CloseHandle(self.mutex);
-                self.mutex = HANDLE::default();
-                if let Ok(exe) = std::env::current_exe() {
-                    let _ = std::process::Command::new(exe).spawn();
-                }
-                self.quit();
-            },
+            TrayCommand::Restart => self.restart(),
             TrayCommand::Quit => self.quit(),
             TrayCommand::Update => self.install_update(),
-            TrayCommand::ShowWindowsTaskbar => match crate::settings::edit::save_key("taskbar", "enabled", "false") {
-                // Act at once; the config watcher's reload then finds nothing to change.
-                Ok(cfg) => taskbar::sync(&cfg, &self.dev, &self.tx),
-                Err(e) => {
-                    log::debug(&format!("taskbar off failed: {e}"));
-                    self.push_popup(PopupKind::Error(e));
+            TrayCommand::ShowWindowsTaskbar | TrayCommand::UsePixelPerchTaskbar => {
+                let enabled = cmd == TrayCommand::UsePixelPerchTaskbar;
+                let value = if enabled { "true" } else { "false" };
+                let saved = if self.cfg.current.taskbar.preview {
+                    crate::settings::edit::save_keys("taskbar", &[("preview", "false"), ("enabled", value)])
+                } else {
+                    crate::settings::edit::save_key("taskbar", "enabled", value)
+                };
+                match saved {
+                    // Act at once; the config watcher's reload then finds nothing to change.
+                    Ok(cfg) => taskbar::sync(&cfg, &self.dev, &self.tx),
+                    Err(e) => {
+                        log::debug(&format!("taskbar switch failed: {e}"));
+                        self.push_popup(PopupKind::Error(e.to_string()));
+                    }
                 }
-            },
+            }
         }
+    }
+
+    fn restart(&mut self) {
+        // Release the single-instance mutex so the new copy can start.
+        unsafe {
+            let _ = CloseHandle(self.mutex);
+        }
+        self.mutex = HANDLE::default();
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = std::process::Command::new(exe).spawn();
+        }
+        self.quit();
+    }
+
+    /// Nothing can be drawn any more: starts again as soon as that helps.
+    fn on_gpu_timer(&mut self) {
+        if !crate::render::lost::may_restart(self.started.elapsed(), crate::render::device::works()) {
+            return;
+        }
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd()), TIMER_GPU);
+        }
+        log::debug("the graphics device is back: starting again");
+        self.restart();
     }
 
     /// The setup takes over, and starts the new version.
@@ -2530,6 +2609,9 @@ impl App {
                     SetTimer(Some(self.hwnd()), TIMER_SETTLE, SETTLE_MS, None);
                     SetTimer(Some(self.hwnd()), TIMER_RECHECK, RECHECK_MS, None);
                 }
+                if self.size != SizeClass::Expanded {
+                    self.follow_cursor();
+                }
                 self.on_foreground();
                 taskbar::on_foreground();
                 Some(LRESULT(0))
@@ -2603,6 +2685,20 @@ impl App {
                 self.follow_windows_accent();
                 Some(LRESULT(0))
             }
+            WM_APP_GPU_LOST => {
+                // Every failed drawing says so; the first one is enough.
+                if !std::mem::replace(&mut self.gpu_lost, true) {
+                    log::debug("the graphics device is gone");
+                    unsafe {
+                        SetTimer(Some(self.hwnd()), TIMER_GPU, GPU_CHECK_MS, None);
+                    }
+                }
+                Some(LRESULT(0))
+            }
+            WM_TIMER if wparam.0 == TIMER_GPU => {
+                self.on_gpu_timer();
+                Some(LRESULT(0))
+            }
             WM_APP_FRAME => {
                 self.glide_frame();
                 Some(LRESULT(0))
@@ -2617,6 +2713,16 @@ impl App {
             WM_TIMER if wparam.0 == TIMER_IDLE => {
                 // The next minute (redrawing sets the timer again).
                 self.redraw();
+                Some(LRESULT(0))
+            }
+            WM_TIMER if wparam.0 == TIMER_REST => {
+                // Open again: it rests once it is closed.
+                unsafe {
+                    let _ = KillTimer(Some(self.hwnd()), TIMER_REST);
+                }
+                if self.size != SizeClass::Expanded {
+                    self.dev.rest();
+                }
                 Some(LRESULT(0))
             }
             WM_TIMER if wparam.0 == TIMER_LYRIC => {
@@ -2668,6 +2774,7 @@ impl App {
                 unsafe {
                     let _ = KillTimer(Some(self.hwnd()), TIMER_SETTLE);
                 }
+                foreground::refresh_hook();
                 self.on_foreground();
                 taskbar::on_foreground();
                 Some(LRESULT(0))
@@ -2934,9 +3041,9 @@ impl App {
                 Some(LRESULT(1))
             }
             WM_LBUTTONUP if self.size.is_popup() => {
-                if let Some(id) = app_of_popup(self.popups.current(Self::now_ms())).map(str::to_owned) {
+                if let Some((id, name)) = app_of_popup(self.popups.current(Self::now_ms())) {
                     // Checked and opened as a shell item, never as a command line.
-                    crate::taskbar::pins::launch_app(&id);
+                    crate::search::running::go_to(id, name);
                     self.waiting.extend(self.popups.clear());
                     unsafe {
                         let _ = KillTimer(Some(self.hwnd()), TIMER_POPUP);
@@ -3226,6 +3333,113 @@ fn music_colour(live: Option<crate::config::Rgba>, on: bool, size: SizeClass) ->
 mod tests {
     use super::*;
 
+    /// The whole app for real, opened, its tabs turned quickly, and closed:
+    /// what each step does to the memory. Nothing of the installed app's is
+    /// touched: the dock, the keys and the popups are off, and the data goes
+    /// beside the test. Run:
+    /// cargo test --release live_memory_of_the_tabs -- --ignored --nocapture
+    #[test]
+    #[ignore = "opens an island for a minute"]
+    fn live_memory_of_the_tabs() {
+        use crate::render::device::tests::memory;
+        use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, SendMessageW};
+        let wait = |ms: u64| {
+            let end = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+            while std::time::Instant::now() < end {
+                let mut m = MSG::default();
+                while unsafe { PeekMessageW(&mut m, None, 0, 0, PM_REMOVE) }.as_bool() {
+                    unsafe { DispatchMessageW(&m) };
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        };
+        let mut cfg = Config::default();
+        cfg.taskbar.enabled = false;
+        cfg.preview.enabled = false;
+        cfg.general.updates = false;
+        cfg.general.show_tray_icon = false;
+        cfg.popups = crate::config::PopupsCfg {
+            volume: false, mic: false, caps_lock: false, brightness: false, bluetooth: false, bluetooth_gone: false, notifications: false, wifi: false, duration_ms: 1500,
+        };
+        println!("at first: {}", memory());
+        let _queue = crate::ui_thread().unwrap();
+        let hwnd = overlay::create().unwrap();
+        let (tx, rx) = EventSender::new(hwnd);
+        overlay::attach(hwnd, Box::new(App::new(cfg, tx, rx, HANDLE::default()).unwrap()));
+        let app = || unsafe { &mut *(windows::Win32::UI::WindowsAndMessaging::GetWindowLongPtrW(hwnd, windows::Win32::UI::WindowsAndMessaging::GWLP_USERDATA) as *mut App) };
+        wait(3000);
+        println!("started: {}", memory());
+        let keep = || app().held_until = Some(u64::MAX);
+        app().expand();
+        keep();
+        wait(1500);
+        println!("opened: {}", memory());
+        let n = app().panels.len();
+        for i in 0..n {
+            let id = app().panels[i].id();
+            if app().size != SizeClass::Expanded {
+                app().expand();
+            }
+            app().select_tab(id);
+            let mut most = (0.0f32, 0);
+            for at in 0..75 {
+                wait(20);
+                let mb = memory().split(' ').nth(1).and_then(|v| v.parse().ok()).unwrap_or(0.0);
+                if mb > most.0 {
+                    most = (mb, at * 20);
+                }
+            }
+            println!("{id:?}: {} (most {} MB after {} ms)", memory(), most.0, most.1);
+        }
+        let flush = || unsafe {
+            let c = app().dev.d3d.GetImmediateContext().unwrap();
+            c.ClearState();
+            c.Flush();
+            app().dev.rest();
+        };
+        let open = || {
+            if app().size != SizeClass::Expanded {
+                app().expand();
+            }
+        };
+        flush();
+        println!("flushed: {}", memory());
+        for id in [PanelId::Notes, PanelId::Music, PanelId::Search, PanelId::Ai, PanelId::Calendar, PanelId::Widgets, PanelId::Wallpapers, PanelId::Tools, PanelId::Shelf, PanelId::TaskMgr, PanelId::ScreenTime, PanelId::Clipboard, PanelId::Notifications, PanelId::Controls] {
+            for _ in 0..40 {
+                open();
+                app().select_tab(PanelId::Todo);
+                wait(50);
+                open();
+                app().select_tab(id);
+                wait(50);
+            }
+            wait(500);
+            flush();
+            println!("to {id:?} and back 40 times: {}", memory());
+        }
+        let turn = |by: i16| unsafe { SendMessageW(hwnd, WM_MOUSEHWHEEL, Some(WPARAM((by as u16 as usize) << 16)), Some(LPARAM(0))) };
+        for round in 1..=4 {
+            for k in 0..60 {
+                // The pointer isn't there, so it closes now and then.
+                if app().size != SizeClass::Expanded {
+                    app().expand();
+                }
+                turn(if (k / (n - 1)) % 2 == 0 { -120 } else { 120 });
+                wait(60);
+            }
+            println!("turned {} times: {} (open {})", round * 60, memory(), app().size == SizeClass::Expanded);
+            flush();
+            println!("   flushed: {}", memory());
+        }
+        app().held_until = None;
+        app().collapse();
+        wait(1000);
+        println!("closed: {}", memory());
+        wait(17_000);
+        println!("rested: {}", memory());
+        unsafe { windows::Win32::UI::WindowsAndMessaging::DestroyWindow(hwnd).unwrap() };
+    }
+
     #[test]
     fn only_the_closed_island_catches_clicks_inside_the_larger_window() {
         let frame = RectI { left: -1240, top: 50, right: -680, bottom: 318 };
@@ -3391,6 +3605,8 @@ mod tests {
         // Scaled clock (#62) uses scaled gap and padding, and still drops a very long day.
         assert_eq!(idle_fit_scaled(222.0, 75.0, 60.0, 0.0, IDLE_GAP * 1.5, IDLE_PAD * 1.5), (1.0, true));
         assert_eq!(idle_fit_scaled(222.0, 90.0, 180.0, 14.0, IDLE_GAP * 1.5, IDLE_PAD * 1.5), (1.0, false));
+        // Only the time is wanted: no room is kept for a day.
+        assert_eq!(idle_fit(150.0, 70.0, 0.0, 14.0), (1.0, false));
     }
     use crate::config::Rgba;
 
@@ -3413,7 +3629,7 @@ mod tests {
     }
 
     fn notice(aumid: &str) -> PopupKind {
-        PopupKind::Notification { app: "App".into(), title: "Hi".into(), aumid: aumid.into() }
+        PopupKind::Notification { app: "App".into(), title: "Hi".into(), body: String::new(), aumid: aumid.into() }
     }
 
     #[test]
@@ -3427,7 +3643,7 @@ mod tests {
 
     #[test]
     fn a_click_on_a_notification_opens_the_app_it_came_from() {
-        assert_eq!(app_of_popup(Some(&notice("com.squirrel.Discord.Discord"))), Some("com.squirrel.Discord.Discord"));
+        assert_eq!(app_of_popup(Some(&notice("com.squirrel.Discord.Discord"))), Some(("com.squirrel.Discord.Discord", "App")));
         assert_eq!(app_of_popup(Some(&notice(""))), None, "nothing known to open");
         assert_eq!(app_of_popup(Some(&PopupKind::Error("x".into()))), None);
         assert_eq!(app_of_popup(None), None);
@@ -3521,6 +3737,6 @@ mod tests {
     #[ignore = "a picture for the README"]
     fn picture_closed() {
         let theme = crate::config::Theme::default();
-        crate::ui::painter::shot::clear("closed", 160, 30, |p| draw_idle(p, RectF { x: 0.0, y: 0.0, w: 160.0, h: 30.0 }, &theme, None, None, 1.0));
+        crate::ui::painter::shot::clear("closed", 160, 30, |p| draw_idle(p, RectF { x: 0.0, y: 0.0, w: 160.0, h: 30.0 }, &theme, ClockDate::Day, None, None, 1.0));
     }
 }
