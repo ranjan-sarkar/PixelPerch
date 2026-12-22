@@ -64,15 +64,22 @@ fn snapped_under_island(w: &AppWindow, screen: RectI) -> bool {
     w.snapped && w.rect.top <= screen.top + SNAP_TOP_SLACK && w.rect.left < mid + ISLAND_BAND && w.rect.right > mid - ISLAND_BAND
 }
 
+fn is_browser_class(class: &str) -> bool {
+    matches!(class, "Chrome_WidgetWin_1" | "MozillaWindowClass" | "ApplicationFrameWindow")
+}
+
 /// (fullscreen, maximized) for a screen showing `windows`, front one first.
 /// Only apps count: Start, Windows' key popups, menus and our own windows
 /// come and go over a maximised window without uncovering it.
 pub fn screen_state(windows: &[AppWindow], screen: RectI) -> (bool, bool) {
     // A maximized window can cover the whole monitor when no taskbar holds
-    // any of it; that is "maximized", not "fullscreen". But a browser going
-    // fullscreen from maximized can keep the flag: it has no frame and is
-    // exactly the screen.
-    let fills = |w: &AppWindow| is_fullscreen(w.rect, screen, &w.class) && (!w.zoomed || (!w.framed && w.rect == screen));
+    // any of it; that is "maximized", not "fullscreen". A browser going
+    // fullscreen from maximized can keep zoomed/framed flags, while its rect
+    // matches the monitor exactly (no invisible resize border).
+    let fills = |w: &AppWindow| {
+        is_fullscreen(w.rect, screen, &w.class)
+            && (!w.zoomed || (!w.framed && w.rect == screen) || (is_browser_class(&w.class) && w.rect == screen))
+    };
     // What is behind the desktop can't be seen.
     let windows = windows.split(|w| is_desktop(&w.class)).next().unwrap_or_default();
     // A small always-on-top window floats over a video without ending it.
@@ -285,6 +292,14 @@ mod tests {
     fn a_frameless_maximised_window_covering_the_screen_is_fullscreen() {
         let video = AppWindow { framed: false, ..app(SCREEN, true) };
         assert_eq!(screen_state(&[video], SCREEN), (true, true));
+    }
+
+    #[test]
+    fn a_fullscreen_browser_keeping_zoomed_and_frame_is_fullscreen() {
+        let browser = AppWindow { class: "Chrome_WidgetWin_1".into(), ..app(SCREEN, true) };
+        assert_eq!(screen_state(&[browser], SCREEN), (true, true));
+        let firefox = AppWindow { class: "MozillaWindowClass".into(), ..app(SCREEN, true) };
+        assert_eq!(screen_state(&[firefox], SCREEN), (true, true));
     }
 
     #[test]

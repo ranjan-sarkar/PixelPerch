@@ -285,9 +285,27 @@ fn comes_to_front(_size: SizeClass, game_holds_screen: bool) -> bool {
     !game_holds_screen
 }
 
+/// Windows shell overlays (snapping, Task View, Start, Snipping Tool / screenshot)
+/// that the island must stay behind rather than raising over.
+fn is_protected_overlay(class: &str) -> bool {
+    let c = class.to_ascii_lowercase();
+    c.contains("screenclip")
+        || c.contains("snipper")
+        || c.contains("snipping")
+        || matches!(
+            class,
+            "XamlExplorerHostIslandWindow"
+                | "MultitaskingViewFrame"
+                | "Windows.UI.Core.CoreWindow"
+                | "ForegroundStaging"
+                | "TaskListThumbnailWnd"
+        )
+}
+
 /// True when another process's visible topmost window sits above `hwnd` and
-/// overlaps `rect` (e.g. PowerToys Command Palette dock re-raising itself).
-fn topmost_covers(hwnd: HWND, rect: RectI) -> bool {
+/// overlaps `rect` (e.g. PowerToys Command Palette dock re-raising itself),
+/// unless a protected Windows screenshot / snapping / fullscreen overlay is up.
+fn topmost_covers(hwnd: HWND, rect: RectI, screen: RectI) -> bool {
     use windows::Win32::Foundation::RECT;
     use windows::Win32::System::Threading::GetCurrentProcessId;
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -296,6 +314,7 @@ fn topmost_covers(hwnd: HWND, rect: RectI) -> bool {
     };
     unsafe {
         let me = GetCurrentProcessId();
+        let mut covered = false;
         let mut cur = GetWindow(hwnd, GW_HWNDPREV).ok();
         while let Some(w) = cur {
             if w.0.is_null() {
@@ -310,20 +329,21 @@ fn topmost_covers(hwnd: HWND, rect: RectI) -> bool {
                 GetWindowThreadProcessId(w, Some(&mut pid));
                 if pid != me {
                     let mut r = RECT::default();
-                    if GetWindowRect(w, &mut r).is_ok()
-                        && r.left < rect.right
-                        && r.right > rect.left
-                        && r.top < rect.bottom
-                        && r.bottom > rect.top
-                    {
-                        return true;
+                    if GetWindowRect(w, &mut r).is_ok() {
+                        let full = r.left <= screen.left && r.top <= screen.top && r.right >= screen.right && r.bottom >= screen.bottom;
+                        if full || is_protected_overlay(&crate::taskbar::winwatch::class_of(w)) {
+                            return false;
+                        }
+                        if r.left < rect.right && r.right > rect.left && r.top < rect.bottom && r.bottom > rect.top {
+                            covered = true;
+                        }
                     }
                 }
             }
             cur = GetWindow(w, GW_HWNDPREV).ok();
         }
+        covered
     }
-    false
 }
 
 /// What fills the closed island between the cover and the bars while
@@ -2259,7 +2279,7 @@ impl App {
         }
         // Keep the island above other topmost bars (e.g. PowerToys Command Palette dock)
         // that re-raise themselves without changing the foreground window.
-        if !self.paused && comes_to_front(self.size, crate::monitors::game_holds_screen()) && topmost_covers(self.hwnd(), self.target_rect) {
+        if !self.paused && comes_to_front(self.size, crate::monitors::game_holds_screen()) && topmost_covers(self.hwnd(), self.target_rect, self.monitor.rect) {
             self.come_to_front();
         }
         if self.dragging.is_some() || self.bar_drag.is_some() || self.tab_drag.is_some() || self.pressed_in || self.picker.is_some() {
