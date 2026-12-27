@@ -10,11 +10,13 @@
 A note before events
 A thin strip at the end of the dock
 AI
+AI Usage
 AI apps on this PC, a website, or any program
 About this PC
 Accent colour
 Accessibility
 Activation
+Active
 Add a reminder, e.g. Meeting 15:30
 Add a task, e.g. Pay rent friday
 Add a time, like 6pm or tomorrow
@@ -80,6 +82,7 @@ Clear sky
 Clear unpinned?
 Clear?
 Click
+Click a card to open usage
 Click here to give it a star on GitHub
 Click here to rate it in the Microsoft Store
 Click one to show or hide it in the AI tab
@@ -158,6 +161,7 @@ Drop files here
 Drop pictures, videos or documents here
 Duplicate
 Dynamic Island and dock
+Edit file
 Empty Recycle Bin
 Empty pill
 End
@@ -361,6 +365,7 @@ No networks found
 No output device
 No paired devices
 No place by that name
+No quota data
 No screenshot
 No sound device
 No wireless displays found
@@ -490,6 +495,7 @@ Ready to paste; each one is saved in your Screenshots folder too
 Recent
 Recovery
 Recycle Bin
+Refresh
 Reminder
 Remote Desktop
 Remove

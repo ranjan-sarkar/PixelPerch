@@ -5,6 +5,7 @@
 #[macro_use]
 mod i18n;
 mod ai;
+mod aiusage;
 mod app;
 mod autostart;
 mod backup;

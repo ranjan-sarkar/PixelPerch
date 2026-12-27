@@ -810,3 +810,9 @@ Keep controls after pause	Keep controls after pause
 Seconds to keep hover controls after pausing	Seconds to keep hover controls after pausing
 Thin line offset	Thin line offset
 When hover-to-open is off, hovering the closed music island shows play/pause, previous and next	When hover-to-open is off, hovering the closed music island shows play/pause, previous and next
+AI Usage	AI Usage
+Active	Active
+No quota data	No quota data
+Click a card to open usage	Click a card to open usage
+Edit file	Edit file
+Refresh	Refresh
