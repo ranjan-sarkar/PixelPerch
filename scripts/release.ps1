@@ -44,6 +44,17 @@ try {
     $toml = [IO.File]::ReadAllText("$root\Cargo.toml")
     $new = ([regex]'(?m)^version = "[^"]*"').Replace($toml, "version = `"$Version`"", 1)
     if ($new -ne $toml) { [IO.File]::WriteAllText("$root\Cargo.toml", $new) }
+    # The same notes go on top of CHANGELOG.md, which the app shows in
+    # Settings, Data & about, What's new (src\settings\notes.rs).
+    $log = Join-Path $root 'CHANGELOG.md'
+    $changes = ([IO.File]::ReadAllText($log)) -replace "`r`n", "`n"
+    if ($changes -notmatch "(?m)^# $([regex]::Escape($Version)) \(") {
+        $words = if ($Notes) { $Notes } else { "PixelPerch $Version" }
+        $entry = "# $Version ($(Get-Date -Format 'yyyy-MM-dd'))`n`n$(($words -replace "`r`n", "`n").Trim())`n`n"
+        $first = ([regex]'(?m)^# \d').Match($changes)
+        if (-not $first.Success) { throw 'CHANGELOG.md has no version in it' }
+        [IO.File]::WriteAllText($log, $changes.Insert($first.Index, $entry))
+    }
     Step 'Tests' { cargo test --quiet }
     Step 'Build' { cargo build --release }
     # x64's files have the names they always had: installed copies fetch those.
@@ -81,7 +92,7 @@ try {
 
     if (-not $Publish) { return }
     if (git status --porcelain) {
-        Step 'Commit' { git commit -q -m "chore: release $Version" -- Cargo.toml Cargo.lock }
+        Step 'Commit' { git commit -q -m "chore: release $Version" -- Cargo.toml Cargo.lock CHANGELOG.md }
     }
     Step 'Tag' { git tag "v$Version" }
     Step 'Push' { git push origin HEAD "v$Version" }

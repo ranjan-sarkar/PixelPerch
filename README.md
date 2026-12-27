@@ -10,24 +10,29 @@
 [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue)](LICENSE)
 ![Windows 11 and 10](https://img.shields.io/badge/Windows-11%20%7C%2010-0078D4)
 ![x64 and ARM64](https://img.shields.io/badge/PC-x64%20%7C%20ARM64-0078D4)
+[![CodeRabbit reviews](https://img.shields.io/coderabbit/prs/github/Rover1218/PixelPerch?label=CodeRabbit%20reviews&color=FF570A)](https://www.coderabbit.ai)
 
 <a href="https://apps.microsoft.com/detail/9P2959VB9726"><img src="https://get.microsoft.com/images/en-us%20dark.svg" width="220" alt="Get it from Microsoft"></a>
 
 ### [⬇ Download PixelPerch-Setup.exe](https://github.com/Rover1218/PixelPerch/releases/latest/download/PixelPerch-Setup.exe)
 
-> ### 1.4.0 is the most stable version so far
-> It has more than 40 fixes, big and small. It is also more lightweight: it gives
-> memory back soon after the island closes, and does less work in the background.
+> ### 1.4.1 fixes two security problems, so please update
+> It also has more than 30 other fixes. Installed copies offer it by themselves.
 >
-> **New in 1.4.0: Windows 10 and ARM64.** Both are first versions, so please
-> [say what doesn't work](https://github.com/Rover1218/PixelPerch/issues).
-> There are lyrics on the closed island, a switch between players, a dock button
-> for each browser profile and much more, in a file of about 3 MB.
+> **New in 1.4.1:** the Recycle Bin on the dock, your choice of which icons by
+> the clock stay there, cut, copy and paste in every box, and Traditional Chinese.
+> [All of it](https://github.com/Rover1218/PixelPerch/releases/latest).
+>
+> **Windows 10 and ARM64** came with 1.4.0. If something doesn't work there,
+> please [say so](https://github.com/Rover1218/PixelPerch/issues).
 >
 > **Free here on GitHub, forever.** The Microsoft Store version costs a
 > one-time **1.99 USD**. It is the same app with the same features
 > and the same updates. The price is for the convenience: Microsoft checks
 > and signs it, so Windows shows no warning, and the Store updates it for you.
+>
+> **The only official downloads are here on GitHub and in the Microsoft Store.**
+> Other websites aren't ours.
 >
 > **Updates about once a week.** Open issues and pull requests are looked at
 > every 7 days, and if something needs fixing, a new version follows. The
@@ -93,7 +98,8 @@ settings and more. If you like, it also replaces the taskbar with a glass dock.
 [Install](#install) · [The island](#the-island) · [The dock](#the-dock) ·
 [File preview](#file-preview) · [Updates](#updates) · [Uninstall](#uninstall) ·
 [What goes online](#what-goes-online) · [Your data](#your-data) ·
-[Questions](#questions) · [Build it yourself](#build-it-yourself) · [Contributing](#contributing) · [Licence](#licence)
+[Questions](#questions) · [Build it yourself](#build-it-yourself) · [Contributing](#contributing) ·
+[Sponsors](#sponsors) · [Licence](#licence)
 
 ## Install
 
@@ -181,8 +187,8 @@ in **Settings, General**.
 | **Notes**: write something down. It is saved by itself.<br>![Notes](docs/pictures/notes.png) | **File shelf**: drop files on the island, go to another folder or app, and drag them out again.<br>![File shelf](docs/pictures/shelf.png) |
 | **Widgets**: weather, your drives and a timer.<br>![Widgets](docs/pictures/widgets.png) | **Wallpapers**: sections such as Calm, Nature and Space, cut to your screen. "Daily" brings a new one every day.<br>![Wallpapers](docs/pictures/wallpapers.png) |
 | **Tools**: screenshots, and files into other formats.<br>![Tools](docs/pictures/tools.png) | **Task Manager**: what your PC is doing (the NPU too, if it has one), and an ✕ to end an app.<br>![Task Manager](docs/pictures/taskmgr.png) |
-| **Screen time**: how long you used each app, today and in the last 7 days.<br>![Screen time](docs/pictures/screentime.png) | **Clipboard**: what you copied, to paste, pin, search or drag out.<br>![Clipboard](docs/pictures/clipboard.png) |
-| **Notifications**: the same ones as in Windows' notification centre. A small count on the closed island says how many are new; click one to open its app, or swipe it aside.<br>![Notifications](docs/pictures/notifications.png) | **Quick Controls**: volume, brightness, Wi-Fi, Bluetooth, night light and more.<br>![Quick Controls](docs/pictures/controls.png) |
+| **Screen time**: how long you used each app, today, in the last 7 days, and by month and year if you keep it longer than 2 weeks.<br>![Screen time](docs/pictures/screentime.png) | **Clipboard**: what you copied, to paste, pin, search or drag out.<br>![Clipboard](docs/pictures/clipboard.png) |
+| **Notifications**: the same ones as in Windows' notification centre. A small count on the closed island says how many are new; click one to open its app, or swipe it aside. A button turns Windows' Do Not Disturb on and off; while it is on, nothing pops up.<br>![Notifications](docs/pictures/notifications.png) | **Quick Controls**: volume, brightness, Wi-Fi, Bluetooth, night light and more.<br>![Quick Controls](docs/pictures/controls.png) |
 
 **Todo**: tasks to tick off. Write "pay rent friday" and it gets that day; overdue ones turn red, and done ones fold away under "3 done".
 
@@ -303,10 +309,14 @@ Windows' taskbar:
 - tray icons (on the main screen or on every one), battery, microphone, and a
   clock if you want one
 - unread notifications counted on the apps
+- the Recycle Bin, if you want it: click to open, drop files on it to delete them
 - at the bottom, top, left or right, on one screen or all
 - hanging from the edge like the island, or floating
 - hidden while a window is maximised, always, or never; an app that flashes for
   attention brings it out for a few seconds
+
+In **Settings, Taskbar**, **Icons by the clock** lists every app's tray icon.
+Ticked ones stay on the dock, and the others go under **^**.
 
 With **Tray icons** set to **Main screen**, only the date and time follow
 the apps on other docks. Choose **Every screen** for all system controls.
@@ -395,7 +405,8 @@ the Store has a folder of its own, which **Settings, Data & about** opens.
 | Reminders, until a week after their time | `reminders.json` |
 | The links of the calendars you follow, always encrypted (their events are not kept) | `calendars.json` |
 | Where the files on the shelf are, not the files themselves | `shelf.json` |
-| How long each app was in front and in the background, for at most 14 days | `screentime.json` |
+| How long each app was in front and in the background, for two weeks unless you choose longer (up to 2 years) | `screentime.json`, and `screentime-older.json` for all but the last two weeks |
+| On how many days you opened the island, to ask you once for a star on GitHub (the copy from the Store: for a rating there) | `rating.json` |
 
 Copies from password managers are encrypted, so only your Windows account can
 read them. You can also leave them out, in Settings. The copy from the Store
@@ -405,8 +416,13 @@ and pictures.
 **Screen time** never leaves your PC. It counts only names of apps and minutes,
 not what you do in them. "Background" is how long an app ran behind another one,
 also in the tray, while you were at the PC; it counts for apps you have opened in
-the last days, and isn't part of the total. To stop it, switch the tab off in **Settings, Tabs**; the
-bin in the tab deletes what was counted.
+the last two weeks, and isn't part of the total. "12% less" compares the time per
+day with that of the week, month or year before, once that one was counted from its
+start. One that isn't over is compared without today, with as many days of the one
+before. Days without use count there, but not in the average beside it. Screen time
+is kept for 2 weeks; if you want to look further back, choose 3 months, 1 year or 2
+years in **Settings, Tabs**. To stop it, switch the tab off there. What was counted
+then stays until you delete it: the bin in the tab does that, so use it first.
 
 ## Questions
 
@@ -446,12 +462,24 @@ Want to help? Thank you! Here is how it works:
 
 1. Pick an [open issue](https://github.com/Rover1218/PixelPerch/issues), or
    open one first if yours isn't there.
-2. Open a pull request that names it (`Fixes #123`). It gets checked, tested
-   and merged if all is well.
+2. Open a pull request that names it (`Fixes #123`).
+   [CodeRabbit](https://www.coderabbit.ai), an AI reviewer that is free for open
+   source, comments on it first. It can be wrong, so say so if you disagree.
+   Then a person checks it, tests it and merges it if all is well.
 3. **Keep it small: one fix or one feature per pull request**, not 10 or 15
    issues together. Small ones are checked and merged much sooner.
 4. Fill in the pull request template and follow
    [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Sponsors
+
+PixelPerch is free here and stays free. If you or your company want to help pay
+for the work, you can
+[sponsor it on GitHub](https://github.com/sponsors/Rover1218). If you
+want, your name (from $100 a month) or your logo (from $500 a month) goes here
+with a link while you sponsor.
+
+Sponsors don't decide what gets built: see [GOVERNANCE.md](GOVERNANCE.md).
 
 ## Licence
 

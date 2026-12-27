@@ -54,6 +54,8 @@ pub enum Control {
     Player,
     /// The languages as chips (`general.language`).
     Language,
+    /// The icons by the clock: on the dock, or under "^" (#399).
+    TrayIcons,
 }
 
 pub struct Row {
@@ -92,6 +94,7 @@ impl Control {
                 | Control::AiAssistants
                 | Control::AiAdd
                 | Control::Player
+                | Control::TrayIcons
         )
     }
 }
@@ -445,6 +448,7 @@ pub fn pages() -> Vec<Page> {
                         },
                     },
                 ),
+                row(k!("Icons by the clock"), k!("Ticked ones stay on the dock, the others go under ^"), Control::TrayIcons),
                 row(k!("Unread badges"), k!("Counts an app's new notifications on its icon"), toggle("taskbar", "badges", |c| c.taskbar.badges)).apart(),
                 row(
                     k!("Start button"),
@@ -490,9 +494,12 @@ pub fn pages() -> Vec<Page> {
                 ),
                 row(k!("Clock on the dock"), k!("The notch already shows the time when nothing is playing"), toggle("taskbar", "clock", |c| c.taskbar.clock)),
                 row(k!("Volume with the wheel"), k!("Scroll over the dock to turn the volume"), toggle("taskbar", "wheel_volume", |c| c.taskbar.wheel_volume)),
+                row(k!("Middle-click closes an app"), k!("Off: it opens a new window, as on Windows' taskbar"), toggle("taskbar", "middle_close", |c| c.taskbar.middle_close)),
+                row(k!("Recycle Bin"), k!("Opens with a click; drop files on it to delete them"), toggle("taskbar", "recycle_bin", |c| c.taskbar.recycle_bin)),
                 row(k!("Show desktop"), k!("A thin strip at the end of the dock"), toggle("taskbar", "desktop", |c| c.taskbar.desktop)),
                 row(k!("Line on Show desktop"), k!("Without it, the strip lights up only under the pointer"), toggle("taskbar", "desktop_line", |c| c.taskbar.desktop && c.taskbar.desktop_line)),
                 row(k!("Icon zoom"), k!("Icons grow under the pointer"), toggle("taskbar", "zoom", |c| c.taskbar.zoom)).apart(),
+                row(k!("Light under the pointer"), k!("The light square behind the icon you point at"), toggle("taskbar", "highlight", |c| c.taskbar.highlight)),
                 row(
                     k!("Animation speed"),
                     k!("How fast the dock moves"),
@@ -552,6 +559,16 @@ pub fn pages() -> Vec<Page> {
                             key: "units",
                             options: &[("auto", k!("Auto")), ("celsius", "°C"), ("fahrenheit", "°F")],
                             get: |c| c.widgets.units.name(),
+                        },
+                    ),
+                    row(
+                        k!("Keep screen time"),
+                        k!("Older days go at the next start or the next day"),
+                        Control::Choice {
+                            table: "screentime",
+                            key: "keep",
+                            options: &[("2 weeks", k!("2 weeks")), ("3 months", k!("3 months")), ("1 year", k!("1 year")), ("2 years", k!("2 years"))],
+                            get: |c| c.screentime.keep.name(),
                         },
                     ),
                     row(k!("Task Manager rows"), k!("Apps listed in the Task Manager tab"), slider("taskmgr", "rows", 4.0, 12.0, 1.0, "", |c| c.taskmgr.rows as f32)).apart(),
@@ -751,7 +768,7 @@ mod tests {
             .collect();
         assert_eq!(
             keys,
-            ["enabled", "shape", "width", "edge", "vertical_align", "autohide", "hide", "under", "monitors", "apps", "tray", "badges", "start_logo", "start", "search", "mic", "network", "net_speed", "sound", "language", "ime", "battery", "quick", "clock", "wheel_volume", "desktop", "desktop_line", "zoom", "speed", "height", "icons", "gap"]
+            ["enabled", "shape", "width", "edge", "vertical_align", "autohide", "hide", "under", "monitors", "apps", "tray", "badges", "start_logo", "start", "search", "mic", "network", "net_speed", "sound", "language", "ime", "battery", "quick", "clock", "wheel_volume", "middle_close", "recycle_bin", "desktop", "desktop_line", "zoom", "highlight", "speed", "height", "icons", "gap"]
         );
     }
 
@@ -815,10 +832,11 @@ mod tests {
     #[test]
     fn every_language_is_offered_after_following_windows() {
         let all = languages();
-        assert_eq!(all.len(), 14);
+        assert_eq!(all.len(), 15);
         assert!(all.iter().any(|&(v, name)| v == "he" && name == "עברית"));
         assert_eq!(all[0], ("system", "Same as Windows"));
         assert!(all.iter().any(|&(v, name)| v == "zh-CN" && name == "简体中文"));
+        assert!(all.iter().any(|&(v, name)| v == "zh-TW" && name == "繁體中文"));
         for (v, _) in &all {
             let text = set_value("", "general", "language", &toml_string(v));
             assert_eq!(crate::config::parse(&text).expect("language parses").general.language, *v);

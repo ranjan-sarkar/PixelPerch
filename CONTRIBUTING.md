@@ -60,6 +60,10 @@ $env:NP_WRITE_KEYS = "1"; cargo test keys_txt
 To fix a translation, change the text after the Tab. If you speak a language
 PixelPerch doesn't have yet, open an issue and we'll work it out together.
 
+## Who decides
+
+[GOVERNANCE.md](GOVERNANCE.md) says who decides what goes into PixelPerch, and how.
+
 ## Code of conduct
 
 Please be kind and patient with everyone here. See

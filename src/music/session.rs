@@ -17,6 +17,7 @@ use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::Win32::System::SystemInformation::{GetSystemTimeAsFileTime, GetTickCount64};
 use windows::core::Result;
 
+use super::newsong::NewSong;
 use super::timeline::{ART_RETRIES, SessionState, art_retry_due, choose_art, held, pick_session, prefer};
 use super::{MediaSnapshot, MusicAction};
 use crate::events::{AppEvent, EventSender};
@@ -65,6 +66,7 @@ struct Tracked {
     playing: bool,
     last_active_ms: u64,
     tokens: [i64; 3],
+    songs: NewSong,
 }
 
 #[derive(Default)]
@@ -313,6 +315,7 @@ fn refresh(weak: &Weak<Shared>) {
                 session: s,
                 playing: false,
                 last_active_ms: now,
+                songs: NewSong::default(),
             },
         };
         kept.push(t);
@@ -499,27 +502,25 @@ fn snapshot(st: &mut State, i: usize) -> Option<(MediaSnapshot, i64)> {
         }
     }
     let session_count = st.sessions.len();
-    Some((
-        MediaSnapshot {
-            app_id,
-            title,
-            artist,
-            album,
-            playing,
-            position_ms,
-            duration_ms,
-            updated_at_ms,
-            rate,
-            art: st.art.clone(),
-            session_index: i,
-            session_count,
-            other_playing: None,
-            no_seek,
-            player: i,
-            players: st.sessions.len(),
-        },
-        start_ticks,
-    ))
+    let told = MediaSnapshot {
+        app_id,
+        title,
+        artist,
+        album,
+        playing,
+        position_ms,
+        duration_ms,
+        updated_at_ms,
+        rate,
+        art: st.art.clone(),
+        session_index: i,
+        session_count,
+        other_playing: None,
+        no_seek,
+        player: i,
+        players: st.sessions.len(),
+    };
+    Some((st.sessions[i].songs.settle(told, now_ms()), start_ticks))
 }
 
 fn playing_snapshot(t: &Tracked) -> Option<MediaSnapshot> {

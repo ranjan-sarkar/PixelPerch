@@ -93,34 +93,35 @@ A small pill at the top of your screen that opens into music, search, reminders,
 The newest version's text; at most 1,500 characters.
 
 ```text
-PixelPerch 1.4.0 is the most stable version so far, and lighter: it gives memory back soon after the island closes.
+PixelPerch 1.4.1 fixes two security problems that were reported privately, and several bugs. Everyone should update.
 
 New
-• Now for Windows 10 too (version 2004 or later)
-• Lyrics on the closed island, line by line
-• Switch between players when several apps have music or video
-• Open the island with a click or a key, or by pointing at it as before
-• A bigger closed clock, with the weekday, the date or only the time
-• Keep the island on your other screen, or its clock over fullscreen apps
-• Search finds Windows tools such as Device Manager, opens a pasted path and brings open apps forward
-• A dock button for each browser profile, and docks that show only their own screen's apps
-• A hidden dock slides out when an app needs you
-• Mute one app in Quick Controls
-• Press Space on a folder to see what is in it
-• Export and restore your settings, notes, tasks and reminders
-• A tile for the NPU in Task Manager
-• Gliding lists, and Hebrew
+• What's new in Settings, Data & about: every version's notes, right in the app
+• Traditional Chinese, and Hebrew reads right to left everywhere
+• Settings follows a light theme
+• Click the player's name in the Music tab to go to its window
+• The Recycle Bin on the dock, if you want it (Settings, Taskbar)
+• Choose which icons by the clock stay on the dock
+• Middle-click can close an app on the dock
+• Cut, copy and paste in Todo, and with a right-click in Notes
+• Do Not Disturb keeps notifications from popping up
 
 Fixed
-• No window stays on top after Show desktop or Win+D
-• An app opened from the dock stays in front of a fullscreen game
-• Programs run as administrator show on the dock and open again
-• Minimised windows come back from their preview
-• Spotify from its website is offered in the Music tab
-• Notification popups show the message
-• Brightness works on a second monitor
-• Calendars are tried again sooner, and the weather asks which place you mean
-• PixelPerch starts again by itself after a graphics driver restart
+• The dock's tray icons and clock grow with the icon size you choose
+• On Windows 10, tray icons show on the dock
+• App icons on the dock without a coloured square behind them
+• The dock's menus work over a fullscreen game
+• The closed island comes back at once after it closes
+• Dismissed notifications stay away, and Clear all always works
+• Night Light works with a schedule
+• The dock's Start button opens other Start menus again
+• The Music tab's volume and song time work with more players
+• Typing in Notes never waits for the disk
+• Duplicate tray icons go away by themselves
+• Drives no longer overlap in languages with long words
+• The Wi-Fi page says when location is off
+• Chrome web apps pinned to the dock no longer show a blank page
+• Screenshots are kept even when Windows blocks your Screenshots folder
 ```
 
 ### Product features (one per box)

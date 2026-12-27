@@ -2,6 +2,7 @@
 
 use std::io;
 use std::path::Path;
+use std::thread::JoinHandle;
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -65,6 +66,35 @@ pub fn save<T: Serialize>(file: &Path, v: &T) -> io::Result<()> {
     write(file, serde_json::to_vec(v)?)
 }
 
+/// Saves away from the UI thread, one at a time: with a slow disk, or a virus
+/// scanner that looks at every file, what is typed would wait for it (#395).
+#[derive(Default)]
+pub struct Saver(Option<JoinHandle<io::Result<()>>>);
+
+impl Saver {
+    /// The last one isn't done yet.
+    pub fn busy(&self) -> bool {
+        self.0.as_ref().is_some_and(|s| !s.is_finished())
+    }
+
+    /// Starts `save`; one still going is waited for.
+    pub fn start(&mut self, save: impl FnOnce() -> io::Result<()> + Send + 'static) -> io::Result<()> {
+        let before = self.wait();
+        self.0 = Some(std::thread::Builder::new().name("save".into()).spawn(save)?);
+        before
+    }
+
+    /// How the last one went, once: fine while it is still going.
+    pub fn result(&mut self) -> io::Result<()> {
+        if self.busy() { Ok(()) } else { self.wait() }
+    }
+
+    /// The same, after waiting for it.
+    pub fn wait(&mut self) -> io::Result<()> {
+        self.0.take().map_or(Ok(()), |s| s.join().unwrap_or_else(|_| Err(io::Error::other("saving stopped"))))
+    }
+}
+
 #[cfg(test)]
 pub fn test_file(name: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(format!("pixelperch-{name}-{}.json", std::process::id()))
@@ -81,6 +111,18 @@ mod tests {
         assert!(!String::from_utf8_lossy(&std::fs::read(&file).unwrap()).contains("secret"));
         assert_eq!(load::<Vec<String>>(&file), ["secret"]);
         std::fs::remove_file(&file).unwrap();
+    }
+
+    #[test]
+    fn a_saver_doesnt_hold_up_its_caller_and_tells_once_how_it_went() {
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let mut s = Saver::default();
+        assert!(!s.busy() && s.wait().is_ok(), "nothing to save yet");
+        s.start(move || wait.recv().map_err(io::Error::other)).unwrap();
+        assert!(s.busy() && s.result().is_ok(), "still going");
+        drop(go);
+        assert!(s.wait().is_err());
+        assert!(!s.busy() && s.result().is_ok(), "told already");
     }
 
     #[test]

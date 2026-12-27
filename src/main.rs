@@ -32,6 +32,7 @@ mod taskbar;
 mod popups;
 mod presence;
 mod preview;
+mod rating;
 mod render;
 mod screentime;
 mod search;
@@ -92,6 +93,8 @@ fn run() -> Result<()> {
     if let Some(job) = setup::job(&exe, args) {
         std::process::exit(setup::run(job));
     }
+    // Before it counts as running: opened by hand meanwhile, that one starts.
+    launch::let_screens_settle(args);
     unsafe {
         let mutex = CreateMutexW(None, true, w!("Local\\PixelPerch.Personal.SingleInstance"))?;
         if GetLastError() == ERROR_ALREADY_EXISTS {

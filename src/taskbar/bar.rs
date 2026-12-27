@@ -112,9 +112,9 @@ const GLYPH_MIC: char = '\u{E720}';
 const GLYPH_MIC_OFF: char = '\u{EC54}';
 const MIC_ICON: f32 = 15.0;
 const GLYPH_WIFI: char = '\u{E701}';
-const GLYPH_WIFI_1: char = '\u{E871}';
-const GLYPH_WIFI_2: char = '\u{E872}';
-const GLYPH_WIFI_3: char = '\u{E873}';
+const GLYPH_WIFI_1: char = '\u{E872}';
+const GLYPH_WIFI_2: char = '\u{E873}';
+const GLYPH_WIFI_3: char = '\u{E874}';
 const GLYPH_WIRED: char = '\u{E839}';
 /// The speaker with no, one, two and three waves.
 const GLYPH_SOUND: [char; 4] = ['\u{E992}', '\u{E993}', '\u{E994}', '\u{E995}'];
@@ -146,6 +146,8 @@ pub enum BarHit {
     Quick,
     Battery,
     Clock,
+    /// The Recycle Bin, after the apps (#364).
+    Bin,
     /// The strip that shows the desktop.
     Desktop,
 }
@@ -220,6 +222,8 @@ pub struct BarScene {
     pub quick: bool,
     /// Every app, pinned ones first. Those that don't fit go under "more".
     pub tasks: Vec<TaskCell>,
+    /// The Recycle Bin, when it's on the dock: drawn as an app is.
+    pub bin: Option<TaskCell>,
     /// The tray icons kept on the dock (a missing picture leaves a gap).
     pub tray: Vec<Option<ID2D1Bitmap1>>,
     /// The "^" button when icons are kept off the dock: whether its
@@ -229,6 +233,8 @@ pub struct BarScene {
     pub desktop: bool,
     /// Its short line; without it the strip shows only under the pointer.
     pub desktop_line: bool,
+    /// With the light square behind the part under the pointer (#322).
+    pub highlight: bool,
 }
 
 impl BarScene {
@@ -758,6 +764,7 @@ impl Bar {
         let contents = Contents {
             no_start: !scene.start,
             tasks: scene.tasks.len(),
+            bin: scene.bin.is_some(),
             tray: scene.tray.len(),
             chevron: scene.chevron.is_some(),
             search: scene.search,
@@ -835,13 +842,15 @@ impl Bar {
         let vertical = self.side.is_vertical();
         // It glides straight to the size its icon is growing to.
         let full = self.lens.on.then(|| self.thick + rest_swell() + BUMP);
-        let cell = part.and_then(|hv| self.hits.iter().find(|(_, h)| *h == hv)).map(|(r, hit)| {
+        let on = self.scene.as_ref().is_none_or(|sc| sc.highlight);
+        let lit = part.filter(|p| lights_up(*p, on));
+        let cell = lit.and_then(|hv| self.hits.iter().find(|(_, h)| *h == hv)).map(|(r, hit)| {
             let cell = match full {
                 Some(t) if vertical => RectF { x: 0.0, w: t, ..*r },
                 Some(t) => RectF { y: 0.0, h: t, ..*r },
                 None => *r,
             };
-            let app = matches!(hit, BarHit::Start | BarHit::Search | BarHit::Task(_));
+            let app = matches!(hit, BarHit::Start | BarHit::Search | BarHit::Task(_) | BarHit::Bin);
             let grows = app && full.is_some();
             let r = match hit {
                 BarHit::Tray(_) | BarHit::Chevron | BarHit::Mic | BarHit::Sound | BarHit::Quick
@@ -953,6 +962,7 @@ pub(super) fn hits_of(p: &DockParts) -> Vec<(RectF, BarHit)> {
     v.extend(p.search.map(|r| (r, BarHit::Search)));
     v.extend(p.tasks.iter().enumerate().map(|(i, r)| (*r, BarHit::Task(i))));
     v.extend(p.more.map(|r| (r, BarHit::More)));
+    v.extend(p.bin.map(|r| (r, BarHit::Bin)));
     v.extend(p.chevron.map(|r| (r, BarHit::Chevron)));
     v.extend(p.tray.iter().enumerate().map(|(i, r)| (*r, BarHit::Tray(i))));
     v.extend(p.mic.map(|r| (r, BarHit::Mic)));
@@ -1039,14 +1049,16 @@ fn paint(p: &mut Painter, parts: &DockParts, body: RectF, scene: &BarScene, look
     if let Some(more) = parts.more {
         p.icon(GLYPH_MORE, more, ICON * 0.75 * look.icons, theme.text);
     }
+    if let (Some(cell), Some(bin)) = (parts.bin, &scene.bin) {
+        task(p, cell, bin, scene.accent, look);
+    }
     let faint = Rgba(theme.subtext.0, theme.subtext.1, theme.subtext.2, 0x50);
-    let d = parts.divider;
-    let line = if side.is_vertical() {
-        RectF { x: d.x + d.w * 0.3, y: d.y + d.h / 2.0, w: d.w * 0.4, h: 1.0 }
-    } else {
-        RectF { x: d.x + d.w / 2.0, y: d.y + d.h * 0.3, w: 1.0, h: d.h * 0.4 }
-    };
-    if d.w > 0.0 && d.h > 0.0 {
+    for d in parts.bin_divider.into_iter().chain([parts.divider]).filter(|d| has_room(*d)) {
+        let line = if side.is_vertical() {
+            RectF { x: d.x + d.w * 0.3, y: d.y + d.h / 2.0, w: d.w * 0.4, h: 1.0 }
+        } else {
+            RectF { x: d.x + d.w / 2.0, y: d.y + d.h * 0.3, w: 1.0, h: d.h * 0.4 }
+        };
         p.round_rect(line, 0.5, faint);
     }
     if let (Some(cell), Some(open)) = (parts.chevron, scene.chevron) {
@@ -1137,6 +1149,12 @@ fn task(p: &mut Painter, cell: RectF, t: &TaskCell, accent: Rgba, look: &Look) {
 fn badge_rect(icon: RectF, w: f32) -> RectF {
     let w = (w + 6.0).max(BADGE_H);
     RectF { x: icon.x + icon.w + BADGE_OVER - w, y: icon.y - BADGE_OVER, w, h: BADGE_H }
+}
+
+/// Whether `part` gets the light square under the pointer. The Show desktop
+/// strip always does: without its line, nothing else shows where it is.
+fn lights_up(part: BarHit, on: bool) -> bool {
+    on || part == BarHit::Desktop
 }
 
 /// The square behind an icon (hovered, or its app in front): centred on it,
@@ -1365,7 +1383,9 @@ mod tests {
         assert_eq!(net_look(Net::Wifi(Some(4)), &t).0, GLYPH_WIFI);
         assert_eq!(net_look(Net::Wifi(None), &t).0, GLYPH_WIFI);
         assert_eq!(net_look(Net::Wifi(Some(1)), &t).0, GLYPH_WIFI_1);
+        assert_eq!(net_look(Net::Wifi(Some(2)), &t).0, GLYPH_WIFI_2);
         assert_eq!(net_look(Net::Wifi(Some(3)), &t).0, GLYPH_WIFI_3);
+        assert_eq!((GLYPH_WIFI_1, GLYPH_WIFI_2, GLYPH_WIFI_3), ('\u{E872}', '\u{E873}', '\u{E874}'));
         assert_eq!(net_look(Net::Wired, &t), (GLYPH_WIRED, t.text));
         assert_eq!(net_look(Net::Offline, &t), (GLYPH_WIFI, t.subtext));
     }
@@ -1474,14 +1494,15 @@ mod tests {
             lang: Some(super::super::lang::LangLabel { lang: "ZHO".into(), region: "CN".into() }),
             battery: Some((80, true)), net: Some(Net::Wired), net_rates: Some((1.0, 2.0)),
             sound: Some(Sound::of(0.5, false)), quick: true, tray: vec![None], chevron: Some(false),
-            desktop: true, desktop_line: true,
+            desktop: true, desktop_line: true, highlight: true,
             tasks: vec![TaskCell { icon: None, large: None, running: true, active: false, flashing: false, badge: None }],
+            bin: Some(TaskCell { icon: None, large: None, running: false, active: false, flashing: false, badge: None }),
         };
         let main = make().with_tray(true);
         let second = make().with_tray(false);
         assert!(main.mic.is_some() && main.quick && main.desktop && main.tray.len() == 1);
         assert_eq!(second.clock, main.clock);
-        assert!(second.start && second.search && second.tasks.len() == 1);
+        assert!(second.start && second.search && second.tasks.len() == 1 && second.bin.is_some());
         assert!(second.tray.is_empty() && second.chevron.is_none());
         assert!(second.mic.is_none() && second.lang.is_none() && second.battery.is_none());
         assert!(second.net.is_none() && second.net_rates.is_none() && second.sound.is_none());
@@ -1628,6 +1649,14 @@ mod tests {
     }
 
     #[test]
+    fn without_the_light_only_the_show_desktop_strip_still_shows_itself() {
+        for part in [BarHit::Start, BarHit::Search, BarHit::Task(0), BarHit::Tray(0), BarHit::Clock] {
+            assert!(lights_up(part, true) && !lights_up(part, false), "{part:?}");
+        }
+        assert!(lights_up(BarHit::Desktop, true) && lights_up(BarHit::Desktop, false));
+    }
+
+    #[test]
     fn the_show_desktop_line_is_in_the_middle_of_its_light() {
         let middle = |r: RectF| (r.x + r.w / 2.0, r.y + r.h / 2.0);
         for (side, strip) in [(Side::Bottom, RectF { x: 500.0, y: 0.0, w: 22.0, h: 48.0 }), (Side::Left, RectF { x: 0.0, y: 500.0, w: 48.0, h: 22.0 })] {
@@ -1658,7 +1687,7 @@ mod tests {
             flashing: false,
         };
         let contents = Contents {
-            search: true, tasks: 8, chevron: true, mic: true, lang: true, net: true,
+            search: true, tasks: 8, bin: true, chevron: true, mic: true, lang: true, net: true,
             net_speed: true, battery: true, clock: true, desktop: true, ..Contents::default()
         };
         let w = layout_dock(THICK, 1200.0, false, contents, BUTTON_W).len.ceil();
@@ -1692,10 +1721,12 @@ mod tests {
                 sound: Some(Sound::of(0.5, false)),
                 quick: false,
                 tasks,
+                bin: Some(app(p, '\u{E74D}', Rgba(0x64, 0x74, 0x8B, 0xFF), (false, false), None)),
                 tray: Vec::new(),
                 chevron: Some(false),
                 desktop: true,
                 desktop_line: true,
+                highlight: true,
             };
             let look = Look { theme: &theme, side: Side::Bottom, lens, hair: 0.5, icons: 1.0, radius: DOCK_RADIUS };
             paint(p, &parts, RectF { x: 0.0, y: h - thick, w, h: thick }, &scene, &look);
